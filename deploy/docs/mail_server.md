@@ -1,3 +1,5 @@
+> **History.** The self-hosted mail server below is gone: it went with the Google server, retired on 2026-11-29. Current mail setup: [cloudflare_and_mail.md](cloudflare_and_mail.md).
+
 # Self-hosted mail server — Postfix + Dovecot + OpenDKIM on `amphive-relay`
 
 *Built and verified 2026-08-18 against the live VM. Companion to
