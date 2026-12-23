@@ -23,7 +23,7 @@ docker build -t amphive-agent --build-arg EXTRAS=all .
 # LAN discovery (kasa/shelly) needs host networking on Linux: add --network host
 docker run --rm --network host \
   -e AMPHIVE_GATEWAY_ID=agent-lab-01 -e AMPHIVE_PROVIDERS=kasa \
-  -e AMPHIVE_BROKER=8.231.81.12 -e AMPHIVE_CA_FILE=/certs/ca.crt \
+  -e AMPHIVE_BROKER=mqtt.amphive.app -e AMPHIVE_CA_FILE=/certs/ca.crt \
   -e AMPHIVE_MQTT_USER=agent-lab-01 -e AMPHIVE_MQTT_PASS=... \
   -v $PWD/../deploy/config/mqtt-certs/ca.crt:/certs/ca.crt:ro \
   -v amphive-agent-state:/state amphive-agent
@@ -42,7 +42,7 @@ python -m amphive_agent        # or: amphive-agent
 ```bash
 export AMPHIVE_GATEWAY_ID=agent-lab-01
 # Production broker: public TLS listener; validate against the AmpHive CA.
-export AMPHIVE_BROKER=8.231.81.12 AMPHIVE_USE_TLS=true
+export AMPHIVE_BROKER=mqtt.amphive.app AMPHIVE_USE_TLS=true
 export AMPHIVE_CA_FILE=../deploy/config/mqtt-certs/ca.crt
 # Per-gateway creds (USER == gateway_id; created by deploy/scripts/add_gateway_user.ps1):
 export AMPHIVE_MQTT_USER=agent-lab-01 AMPHIVE_MQTT_PASS=<pass>
