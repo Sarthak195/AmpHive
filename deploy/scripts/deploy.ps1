@@ -1,156 +1,153 @@
 # =============================================================================
-# AmpHive Relay Deployment Script
+# Deploy to the production server: a wrapper around the owner's thin-layer kit
+# (default ~/amphive-deploy-2026-10-20, outside the repo).
 #
-# Deploys the COMMITTED git HEAD (backend/ + frontend/ source) to the
-# free-tier prod VM `amphive-relay` and rebuilds the two app images on-box.
+# The kit (deploy_backend_thin.sh, deploy_frontend_thin.sh) adds the changed
+# files as a thin layer on top of the running image and refuses what a thin
+# layer cannot carry. Nothing here runs a full image build on the server: an
+# on-server build once took the site down for 9.5 hours.
 #
-# Usage:   .\deploy\scripts\deploy.ps1 [-SkipVerify]
-# Target:  amphive-relay (us-west1-a, e2-micro) — stack dir ~/amphive-relay,
-#          compose file docker-compose.relay.yml (image-pinned services
-#          amphive_backend:latest / amphive_frontend:latest, no build: keys).
+# Usage:
+#   .\deploy\scripts\deploy.ps1                 # backend and frontend, origin/main
+#   .\deploy\scripts\deploy.ps1 -Backend        # one side only (or -Frontend)
+#   .\deploy\scripts\deploy.ps1 -DryRun         # plan and pack, nothing sent
+#   .\deploy\scripts\deploy.ps1 -Ref <commit> -BaseRef <commit production runs>
 #
-# (The pre-2026-07-27 version of this script targeted the deleted paid VM
-# amphive-vm-in and shipped .env/Caddyfile/mosquitto config — see git history.)
+#   -BaseRef  The commit production runs (used for both sides). When missing it
+#             is read from the running container's label org.amphive.git-sha.
+#   -DryRun   The kit's DRY_RUN=1: nothing is sent or changed. Without -BaseRef
+#             the labels are still read over SSH. The frontend dry run builds
+#             dist on this PC.
 #
-# What this script deliberately does NOT ship:
-#   - .env             — lives only on the VM; holds live secrets (DB, MQTT,
-#                        Razorpay, SMTP, Google OAuth). Never overwritten here.
-#   - Caddyfile        — live on the VM with working Let's Encrypt config.
-#   - mosquitto config — live under ~/amphive-relay/config/; per-gateway broker
-#                        accounts are managed by add_gateway_user.ps1.
-# Sync .env keys by hand (append + `docker compose up -d backend`); first-time
-# host bootstrap is deploy/relay/deploy-relay.sh; the full consolidation story
-# is deploy/docs/relay_consolidation_runbook.md.
+# With neither -Backend nor -Frontend, a side with no change since the commit it
+# runs is skipped. The kit counts any lock file as a dependency change: if the
+# backend script refuses only because of one outside backend/ (for example
+# frontend/package-lock.json), set $env:ALLOW_NON_BACKEND_LOCK = "1".
 #
-# Notes:
-#   - Deploys HEAD, not the working tree: commit first. Intentional — prod
-#     should always equal a commit CI has seen.
-#   - Source is swapped via a staging dir (extract THEN rm+mv) so a corrupt
-#     tarball never wipes the live tree, and renames/deletions propagate
-#     (the 2026-07-13 stale-file-overlay outage lesson).
-#   - Builds run sequentially under nohup on the VM (1 GB RAM + 2 GB swap;
-#     survives an SSH drop) and this script polls ~/build.log for the result.
-#   - DB migrations auto-apply at backend startup (init_db → alembic upgrade);
-#     the verify step asserts alembic_version equals the repo's newest
-#     migration file (revision id == filename stem by repo convention, and
-#     must stay ≤32 chars — alembic_version.version_num is VARCHAR(32)).
+# Needs the server key (~/.ssh/oci_amphive, see vm_target.ps1) and Git for
+# Windows. The kit has its own pinned host file, prod_known_hosts, next to it.
+#
+# Exit: 0 ok; 10 deployed with warnings; 1 a check in this script failed,
+# including the final status check; 3 nothing to deploy; any other code is the
+# kit's (listed in its script headers).
 # =============================================================================
 param(
-    [switch]$SkipVerify
+    [string]$Ref = "origin/main",
+    [switch]$Backend,
+    [switch]$Frontend,
+    [switch]$DryRun,
+    [string]$KitDir = (Join-Path $HOME "amphive-deploy-2026-10-20"),
+    [string]$BaseRef
 )
 
-$PROJECT_ROOT      = (Resolve-Path "$PSScriptRoot\..\..").Path
-$VM_NAME           = "amphive-relay"
-$VM_ZONE           = "us-west1-a"
-$REMOTE_DIR        = "~/amphive-relay"
-$COMPOSE_FILE      = "docker-compose.relay.yml"
-$EXPECTED_PROJECT  = "project-6e290ffd-5954-4d48-aa9"
-$BUILD_TIMEOUT_MIN = 25
-
 function Fail($msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; exit 1 }
-function Ssh($cmd) { gcloud compute ssh $VM_NAME --zone=$VM_ZONE --command=$cmd 2>$null }
 
-# ---- Step 1: Preflight ------------------------------------------------------
-Write-Host "`n[1/6] Preflight..." -ForegroundColor Cyan
+. (Join-Path $PSScriptRoot "vm_target.ps1")
 
-# Other projects' work can silently switch the gcloud default project; every
-# gcloud call below relies on it, so hard-gate rather than deploy elsewhere.
-$activeProject = (gcloud config get-value project 2>$null | Select-Object -Last 1)
-if ("$activeProject".Trim() -ne $EXPECTED_PROJECT) {
-    Fail "gcloud project is '$activeProject', expected '$EXPECTED_PROJECT'. Run: gcloud config set project $EXPECTED_PROJECT"
+$repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$skipUnchanged = -not ($Backend -or $Frontend)
+if ($skipUnchanged) { $Backend = $true; $Frontend = $true }
+$sides = @()
+if ($Backend) { $sides += "backend" }
+if ($Frontend) { $sides += "frontend" }
+
+if (-not (Test-Path -LiteralPath $KitDir -PathType Container)) { Fail "deploy kit folder $KitDir not found (pass -KitDir)." }
+$KitDir = (Resolve-Path -LiteralPath $KitDir).Path
+foreach ($side in $sides) {
+    $script = Join-Path $KitDir "deploy_${side}_thin.sh"
+    if (-not (Test-Path -LiteralPath $script)) { Fail "$script not found." }
 }
 
-Push-Location $PROJECT_ROOT
-$headSha = (git rev-parse --short HEAD).Trim()
-$dirty = git status --porcelain -- backend frontend
-if ($dirty) {
-    Write-Host "WARNING: uncommitted changes under backend/ or frontend/ will NOT deploy (HEAD ships, not the working tree):" -ForegroundColor Yellow
-    $dirty | Select-Object -First 8 | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+# Git's own bash: "bash" on Windows can be the WSL one.
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "git not found." }
+$execPath = git --exec-path   # <Git>/<toolchain>/libexec/git-core
+$bash = Join-Path (Split-Path (Split-Path (Split-Path $execPath))) "bin\bash.exe"
+if (-not (Test-Path -LiteralPath $bash)) { Fail "Git's bash.exe not found at $bash - install Git for Windows." }
+
+# Resolve once, so both sides deploy the same commit.
+if ($Ref -like "origin/*") {
+    git -C $repo fetch --quiet origin
+    if ($LASTEXITCODE -ne 0) { Fail "git fetch origin failed." }
+}
+$sha = git -C $repo rev-parse --verify --quiet "$Ref^{commit}"
+if ($LASTEXITCODE -ne 0) { Fail "cannot resolve -Ref '$Ref' to a commit." }
+$baseSha = $null
+if ($BaseRef) {
+    $baseSha = git -C $repo rev-parse --verify --quiet "$BaseRef^{commit}"
+    if ($LASTEXITCODE -ne 0) { Fail "cannot resolve -BaseRef '$BaseRef' to a commit." }
 }
 
-# Newest migration file's revision id — what alembic_version must equal after
-# the deploy.
-$latestMigration = Get-ChildItem "$PROJECT_ROOT\backend\migrations\versions\*.py" |
-    Where-Object { $_.Name -match '^\d{4}_' } | Sort-Object Name | Select-Object -Last 1
-$expectedHead = $latestMigration.BaseName
-Write-Host "Deploying HEAD $headSha  (expected alembic head: $expectedHead)"
+# A dry run with -BaseRef is the only case that never opens SSH.
+if (-not ($DryRun -and $BaseRef)) { Assert-VmAccess }
 
-# The VM must already carry its operator-managed files; refuse to limp on.
-$remoteCheck = Ssh "cd $REMOTE_DIR 2>/dev/null && ls .env $COMPOSE_FILE >/dev/null 2>&1 && echo READY || echo MISSING"
-if ("$remoteCheck" -notmatch "READY") {
-    Fail "$REMOTE_DIR/.env or $COMPOSE_FILE missing on $VM_NAME — this script only refreshes source. See deploy/relay/deploy-relay.sh for first-time bootstrap."
+# The commit the running container was built from; "" when its image has no label.
+function Read-ProductionCommit($side) {
+    $sshOpts = Get-VmSshOptions
+    $cmd = 'sudo docker inspect -f ''{{index .Config.Labels `org.amphive.git-sha`}}'' amphive-relay-' + $side + '-1'
+    $out = & ssh -n @sshOpts $VmTarget $cmd
+    if ($LASTEXITCODE -ne 0) { Fail "could not read the running $side commit (ssh exit $LASTEXITCODE) - nothing was deployed." }
+    $label = "$out".Trim()
+    if ($label -match '^[0-9a-f]{7,40}$') { $label }
 }
 
-# Re-validate POSTGRES_PASSWORD on EVERY deploy, not just first-time bootstrap
-# (deploy-relay.sh only gates it once). A weak/legacy DB password reintroduced
-# by a later .env edit would otherwise slip through unnoticed. Same blocklist as
-# deploy-relay.sh: empty, the template placeholder, and the rotated-out legacy
-# literal. (Strong values pass — this rejects only known-bad ones, never
-# heuristically.)
-$pgPwd = (Ssh "grep -E '^POSTGRES_PASSWORD=' $REMOTE_DIR/.env | head -1 | cut -d= -f2-").Trim()
-if ($pgPwd -eq "" -or $pgPwd -eq "set-a-strong-db-password" -or $pgPwd -eq "amphive_db_admin") {
-    Fail "POSTGRES_PASSWORD in $REMOTE_DIR/.env is missing/placeholder/legacy ('amphive_db_admin' or the template default). Set a strong value on the VM before deploying."
+$base = @{}
+foreach ($side in $sides) {
+    if ($baseSha) { $base[$side] = $baseSha }
+    # The kit probes the frontend itself on a real run; the backend it does not.
+    elseif ($side -eq "backend" -or $skipUnchanged -or $DryRun) { $base[$side] = Read-ProductionCommit $side }
+}
+if ($Backend -and -not $base["backend"]) {
+    Fail "the running backend image has no org.amphive.git-sha label - pass -BaseRef <commit production runs>."
 }
 
-# ---- Step 2: Archive committed source --------------------------------------
-Write-Host "`n[2/6] Archiving HEAD (backend/ + frontend/)..." -ForegroundColor Cyan
-$tarball = Join-Path $env:TEMP "amphive-relay-src.tar.gz"
-git archive --format=tar.gz -o $tarball HEAD backend frontend
-if ($LASTEXITCODE -ne 0) { Fail "git archive failed" }
-Write-Host ("Archive: {0:N0} bytes" -f (Get-Item $tarball).Length)
-
-# ---- Step 3: Upload ---------------------------------------------------------
-Write-Host "`n[3/6] Uploading to $VM_NAME..." -ForegroundColor Cyan
-gcloud compute scp $tarball "${VM_NAME}:/tmp/relay-src.tar.gz" --zone=$VM_ZONE
-if ($LASTEXITCODE -ne 0) { Fail "scp failed" }
-
-# ---- Step 4: Stage source (extract to staging, THEN swap) -------------------
-# The && chain means a corrupt/short tarball fails BEFORE the old
-# backend/frontend are removed — a bad transfer never wipes the live tree,
-# and the swap (not overlay) means local deletions/renames propagate.
-Write-Host "`n[4/6] Staging source on the VM..." -ForegroundColor Cyan
-Ssh "cd $REMOTE_DIR && rm -rf .deploy_stage && mkdir .deploy_stage && tar -xzf /tmp/relay-src.tar.gz -C .deploy_stage && rm /tmp/relay-src.tar.gz && rm -rf backend frontend && mv .deploy_stage/backend .deploy_stage/frontend . && rm -rf .deploy_stage && ls -d backend frontend" | Out-Host
-if ($LASTEXITCODE -ne 0) { Fail "remote staging failed" }
-
-# ---- Step 5: Build images sequentially (nohup + poll), then roll ------------
-Write-Host "`n[5/6] Building images on the VM (sequential, ~10 min on e2-micro)..." -ForegroundColor Cyan
-Ssh "cd $REMOTE_DIR && rm -f ~/build.log && nohup sh -c 'sudo docker build -t amphive_backend:latest ./backend && sudo docker build -t amphive_frontend:latest ./frontend && echo BUILDS_DONE || echo BUILD_FAILED' > ~/build.log 2>&1 & echo kicked" | Out-Null
-
-$deadline = (Get-Date).AddMinutes($BUILD_TIMEOUT_MIN)
-$result = ""
-while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 40
-    $probe = Ssh "grep -m1 -E 'BUILDS_DONE|BUILD_FAILED' ~/build.log 2>/dev/null || tail -c 120 ~/build.log 2>/dev/null"
-    $line = ("$probe" -split "`n" | Select-Object -Last 1).Trim()
-    Write-Host "  build: $line"
-    if ($line -match "BUILDS_DONE") { $result = "ok"; break }
-    if ($line -match "BUILD_FAILED") { $result = "failed"; break }
+if ($skipUnchanged) {
+    $sides = @(foreach ($side in $sides) {
+        if ($base[$side]) {
+            git -C $repo diff --quiet $base[$side] $sha -- "$side/"
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "$side/ is the same as in production: skipped." -ForegroundColor Yellow
+                continue
+            }
+        }
+        $side
+    })
+    if (-not $sides) { Write-Host "Nothing to deploy."; exit 3 }
 }
-if ($result -eq "failed") { Ssh "tail -40 ~/build.log" | Out-Host; Fail "image build failed on the VM (full log: ~/build.log)" }
-if ($result -ne "ok")     { Fail "build did not finish within $BUILD_TIMEOUT_MIN min — check ~/build.log on the VM (it may still complete; re-run this script once it has)" }
 
-Write-Host "Rolling containers..." -ForegroundColor Cyan
-Ssh "cd $REMOTE_DIR && sudo docker compose -f $COMPOSE_FILE up -d 2>&1 | tail -4" | Out-Host
+$envNames = "VM", "SSH_KEY", "REPO", "DRY_RUN", "BASE_REF"
+$saved = @{}
+foreach ($name in $envNames) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+$warnings = $false
+try {
+    $env:VM = $VmTarget
+    $env:SSH_KEY = $VmKeyFile.Replace('\', '/')
+    $env:REPO = $repo.Replace('\', '/')
+    $env:DRY_RUN = if ($DryRun) { "1" } else { "0" }
+    foreach ($side in $sides) {
+        $env:BASE_REF = $base[$side]   # $null removes it
+        Write-Host "`n== $side ==" -ForegroundColor Cyan
+        & $bash (Join-Path $KitDir "deploy_${side}_thin.sh").Replace('\', '/') $sha
+        $rc = $LASTEXITCODE
+        if ($rc -eq 10) { $warnings = $true }
+        elseif ($rc -ne 0) {
+            Write-Host "STOPPED: the $side deploy exited $rc (see its output above)." -ForegroundColor Red
+            exit $rc
+        }
+    }
+} finally {
+    foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+}
 
-# ---- Step 6: Verify ---------------------------------------------------------
-if ($SkipVerify) { Write-Host "`n[6/6] Skipped verify (-SkipVerify)." -ForegroundColor Yellow; Pop-Location; exit 0 }
-Write-Host "`n[6/6] Verifying..." -ForegroundColor Cyan
-Start-Sleep -Seconds 20
-
-$verify = Ssh ("cd $REMOTE_DIR && " +
-    "curl -s -m 10 http://localhost:8000/api/health; echo; " +
-    "sudo docker compose -f $COMPOSE_FILE exec -T db psql -U postgres -d amphive -tAc 'SELECT version_num FROM alembic_version'; " +
-    "sudo docker inspect --format 'restarts={{.RestartCount}} status={{.State.Status}}' `$(sudo docker compose -f $COMPOSE_FILE ps -q backend)")
-$verify | Out-Host
-
-$ok = $true
-if ("$verify" -notmatch '"status":\s*"healthy"')        { Write-Host "FAIL: /api/health not healthy" -ForegroundColor Red; $ok = $false }
-if ("$verify" -notmatch [regex]::Escape($expectedHead)) { Write-Host "FAIL: alembic_version != $expectedHead" -ForegroundColor Red; $ok = $false }
-if ("$verify" -match "restarts=[1-9]")                  { Write-Host "FAIL: backend has restarted since the roll" -ForegroundColor Red; $ok = $false }
-
-$public = try { (Invoke-WebRequest -Uri "https://amphive.app/api/health" -UseBasicParsing -TimeoutSec 15).StatusCode } catch { 0 }
-if ($public -ne 200) { Write-Host "FAIL: https://amphive.app/api/health returned $public" -ForegroundColor Red; $ok = $false }
-
-Pop-Location
-if (-not $ok) { Fail "verification failed — inspect with: gcloud compute ssh $VM_NAME --zone=$VM_ZONE" }
-Write-Host "`nDeploy complete: prod == $headSha, alembic @ $expectedHead, public health 200." -ForegroundColor Green
+if ($DryRun) {
+    Write-Host "`nDry run: nothing was sent to the server." -ForegroundColor Green
+} else {
+    $statusUrl = "$AppUrl/api/status"
+    try { $code = (Invoke-WebRequest -Uri $statusUrl -UseBasicParsing -TimeoutSec 20).StatusCode }
+    catch { $code = $_.Exception.Message }
+    if ($code -ne 200) {
+        Fail "deployed, but $statusUrl did not answer 200: $code. The kit has rollback_backend.sh and rollback_frontend.sh."
+    }
+    Write-Host "`nDeployed $($sha.Substring(0, 7)) ($($sides -join ', ')); $statusUrl answers 200." -ForegroundColor Green
+}
+if ($warnings) { exit 10 }
+exit 0
