@@ -592,7 +592,7 @@ class CpoGatewayOtaRequest(BaseModel):
       hatch for a one-off/unregistered image — the router (not this schema,
       which doesn't see the caller's role) rejects it with 403 for a
       non-admin caller. Must be an https URL the *gateway* can reach (the
-      public OTA image bucket — see docs/FIRMWARE.md), not a URL relative to
+      public OTA image server, see docs/FIRMWARE.md), not a URL relative to
       the backend. Plain http is rejected: direct-MQTT gateways fetch images
       across the public internet, and firmware ≥ 1.4.0 refuses non-TLS
       downloads anyway (and verifies the image's ECDSA app signature before
@@ -1114,7 +1114,7 @@ class AdminFirmwareReleaseCreateRequest(BaseModel):
     "Publishing an OTA image") so it shows up in the CPO OTA version picker
     instead of a hand-pasted URL. This endpoint does not upload/store the
     binary — `url` must already point at a reachable, publicly-fetchable
-    image (today: the `gs://amphive-fw` bucket); registering-without-hosting
+    image (today: `https://fw.amphive.app:8443/`); registering-without-hosting
     is on the caller.
 
     `version` mirrors `firmware/CMakeLists.txt`'s PROJECT_VER format (e.g.

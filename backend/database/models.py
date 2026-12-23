@@ -921,7 +921,7 @@ class FirmwareRelease(Base):
     OTA flow (GET /api/cpo/firmware-releases lists the active ones).
 
     Images are NOT stored/uploaded here — `url` just points at wherever the
-    image already lives (today: the public-read GCS bucket `gs://amphive-fw`,
+    image already lives (today: `https://fw.amphive.app:8443/<file>`,
     see docs/FIRMWARE.md §7 "Publishing an OTA image"). An admin registers a
     version + its already-published URL via POST /api/admin/firmware-releases
     after running the existing publish runbook; binary upload/storage through
@@ -1556,12 +1556,13 @@ class PlugPhoto(Base):
     Same verified-charger gate as PlugReview (the router enforces a finished
     ChargingSession on this plug) and the same denormalized tenant_id (plug ->
     gateway -> tenant) so the CPO moderation queue filters on one indexed
-    equality. `object_name` is the GCS object key (kept alongside `url`, the
-    object's gs:// URI, which is never sent to clients) so a REJECT can delete
+    equality. `object_name` is the file's name inside the photo folder (kept
+    alongside `url`, "local:<object_name>", which is not a web address and is
+    never sent to clients) so a REJECT can delete
     the stored bytes, not just hide the row: unlike a review, a rejected photo
     must actually leave storage.
 
-    Bytes live in the PRIVATE bucket (PLUG_PHOTO_GCS_BUCKET,
+    Bytes live in the PRIVATE photo folder (PLUG_PHOTO_DIR,
     services/photo_publish.py) and are served only through
     GET /api/plugs/{id}/photos/{photo_id}/image; this table stores only metadata
     + the moderation lifecycle (pending -> approved | rejected, with
