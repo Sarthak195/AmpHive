@@ -39,6 +39,8 @@ async def get_firmware_image(filename: str):
     # any symlink/normalization surprise).
     store_dir = os.path.realpath(firmware_image_dir())
     path = os.path.realpath(os.path.join(store_dir, filename))
+    if not path.startswith(os.path.join(store_dir, "")):
+        raise HTTPException(status_code=404, detail="Firmware image not found.")
     if os.path.dirname(path) != store_dir or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Firmware image not found.")
 
