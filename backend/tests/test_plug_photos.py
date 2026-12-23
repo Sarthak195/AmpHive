@@ -3,18 +3,37 @@ Tests for driver-submitted plug photos held for approval
 (backend/routers/plugs.py: upload_plug_photo / list_plug_photos and the
 _sniff_image helper; CPO moderation in routers/cpo/_plug_photos.py).
 
-DB-free: db.execute is mocked, the verified-charger gate + storage upload are
-patched. Covers the image sniff (accept/reject), the size guard, the
-verified-charger gate, the pending-on-upload result, and the anonymous
-visibility rule. The GCS upload/delete never touch the network, upload_object /
-delete_object are patched.
+DB-free: db.execute is mocked and the verified-charger gate is patched. Covers
+the image sniff (accept/reject), the size guard, the verified-charger gate, the
+pending-on-upload result, the anonymous visibility rule, and the photo folder
+(services/photo_publish) on real temporary folders.
 """
+import logging
+import os
+import stat
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 
 from backend.database.models import PlugStatus
+from backend.services import photo_publish
+from backend.services.photo_publish import (
+    PhotoPublishError,
+    delete_object,
+    download_object,
+    upload_object,
+)
+
+_JPEG = b"\xff\xd8\xff\xe0somejpegbytes"
+
+
+@pytest.fixture(autouse=True)
+def photo_dir(monkeypatch, tmp_path):
+    folder = tmp_path / "plug-photos"  # not created yet, the upload does it
+    monkeypatch.setenv("PLUG_PHOTO_DIR", str(folder))
+    monkeypatch.setenv("FIRMWARE_IMAGE_DIR", str(tmp_path / "firmware-images"))
+    return folder
 
 
 def _plug(id=1, group_id=None, gateway_id="gw-1"):
@@ -94,15 +113,11 @@ async def test_upload_rejects_non_image():
     assert exc.value.status_code == 400
 
 
-@pytest.mark.asyncio
-async def test_upload_stores_pending_and_returns_is_mine():
-    from backend.routers.plugs import upload_plug_photo
-
-    plug = _plug()
+def _upload_db():
     gateway = MagicMock(id="gw-1", tenant_id=42)
     db = AsyncMock()
     db.execute = AsyncMock(side_effect=[
-        MagicMock(scalar_one_or_none=MagicMock(return_value=plug)),
+        MagicMock(scalar_one_or_none=MagicMock(return_value=_plug())),
         MagicMock(scalar_one_or_none=MagicMock(return_value=gateway)),
     ])
     db.add = MagicMock()
@@ -111,23 +126,53 @@ async def test_upload_stores_pending_and_returns_is_mine():
     async def _refresh(obj):
         obj.id = 55
     db.refresh = AsyncMock(side_effect=_refresh)
+    return db
+
+
+async def _upload(db):
+    from backend.routers.plugs import upload_plug_photo
 
     with patch("backend.routers.plugs.ensure_plug_group_access",
                AsyncMock(return_value=("Grp", False))), \
          patch("backend.routers.plugs._has_completed_charge",
-               AsyncMock(return_value=True)), \
-         patch("backend.routers.plugs.upload_object",
-               return_value="gs://amphive-plug-photos/plug-1/abc.jpg"):
-        out = await upload_plug_photo(
-            plug_id=1, request=_Req(b"\xff\xd8\xff\xe0somejpegbytes"), user=_user(), db=db)
+               AsyncMock(return_value=True)):
+        return await upload_plug_photo(
+            plug_id=1, request=_Req(_JPEG), user=_user(), db=db)
+
+
+@pytest.mark.asyncio
+async def test_upload_stores_pending_and_returns_is_mine(photo_dir):
+    db = _upload_db()
+
+    out = await _upload(db)
 
     assert out.status == "pending"
     assert out.is_mine is True
-    # Clients only ever get the backend image route, never a bucket URL.
+    # Clients only ever get the backend image route, never the stored url.
     assert out.url == "/api/plugs/1/photos/55/image"
+    row = db.add.call_args.args[0]
+    assert row.object_name.startswith("plug-1/") and row.object_name.endswith(".jpg")
+    assert row.url == f"local:{row.object_name}"
+    assert (photo_dir / row.object_name).read_bytes() == _JPEG
 
 
-# --- image route: private bucket, status-gated bytes (C17) ---
+@pytest.mark.asyncio
+async def test_upload_unwritable_folder_is_500_without_paths(monkeypatch, tmp_path, caplog):
+    not_a_folder = tmp_path / "taken"
+    not_a_folder.write_bytes(b"")
+    monkeypatch.setenv("PLUG_PHOTO_DIR", str(not_a_folder))
+    db = _upload_db()
+
+    with pytest.raises(HTTPException) as exc:
+        await _upload(db)
+
+    assert exc.value.status_code == 500
+    assert exc.value.detail == "Could not save the photo. Please try again later."
+    assert "Could not write photo" in caplog.text  # the reason goes to the log
+    db.add.assert_not_called()
+
+
+# --- image route: private folder, status-gated bytes (C17) ---
 
 def _photo(status, tenant_id=42):
     from backend.database.models import PlugPhotoStatus
@@ -196,6 +241,35 @@ async def test_photo_image_missing_object_is_404():
             await get_plug_photo_image(
                 plug_id=1, photo_id=5, db=_photo_db(_photo("approved")), user=None)
     assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_stored_pending_photo_stays_hidden_from_drivers():
+    from backend.routers.plugs import get_plug_photo_image
+
+    upload_object("plug-1/abc.jpg", _JPEG, "image/jpeg")
+    db = _photo_db(_photo("pending"))
+
+    for user in (None, _role_user("driver")):
+        with pytest.raises(HTTPException) as exc:
+            await get_plug_photo_image(plug_id=1, photo_id=5, db=db, user=user)
+        assert exc.value.status_code == 404
+    resp = await get_plug_photo_image(
+        plug_id=1, photo_id=5, db=db, user=_role_user("cpo"))
+    assert resp.body == _JPEG
+
+
+@pytest.mark.asyncio
+async def test_photo_image_unreadable_file_is_500(photo_dir):
+    from backend.routers.plugs import get_plug_photo_image
+
+    (photo_dir / "plug-1" / "abc.jpg").mkdir(parents=True)  # a folder, not a file
+
+    with pytest.raises(HTTPException) as exc:
+        await get_plug_photo_image(
+            plug_id=1, photo_id=5, db=_photo_db(_photo("approved")), user=None)
+    assert exc.value.status_code == 500
+    assert str(photo_dir) not in exc.value.detail
 
 
 def test_image_route_cache_header_survives_the_no_store_middleware():
@@ -306,3 +380,78 @@ async def test_viewer_pending_filter_cannot_widen_the_list():
 async def test_cpo_photo_list_is_not_forced_to_approved():
     sql = await _listed_sql("cpo", "")
     assert "'approved'" not in sql
+
+
+# --- the photo folder (services/photo_publish) ---
+
+
+def test_stored_photo_can_be_read_overwritten_and_deleted(photo_dir):
+    assert upload_object("plug-12/ab.jpg", b"one", "image/jpeg") == "local:plug-12/ab.jpg"
+    assert download_object("plug-12/ab.jpg") == b"one"
+    upload_object("plug-12/ab.jpg", b"two", "image/jpeg")
+    assert download_object("plug-12/ab.jpg") == b"two"
+    assert os.listdir(photo_dir / "plug-12") == ["ab.jpg"]
+
+    delete_object("plug-12/ab.jpg")
+
+    assert download_object("plug-12/ab.jpg") is None
+
+
+def test_missing_photo_reads_as_none_and_delete_is_quiet():
+    assert download_object("plug-1/nothing.jpg") is None
+    delete_object("plug-1/nothing.jpg")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
+def test_stored_photo_is_private(photo_dir):
+    upload_object("plug-1/ab.jpg", b"x", "image/jpeg")
+
+    assert stat.S_IMODE((photo_dir / "plug-1" / "ab.jpg").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("name", [
+    "", ".", "../outside.jpg", "plug-1/../../outside.jpg", "/outside.jpg",
+])
+def test_names_outside_the_photo_folder_are_refused(photo_dir, name):
+    outside = photo_dir.parent / "outside.jpg"
+    outside.write_bytes(b"keep")
+
+    for call in (
+        lambda: upload_object(name, b"x", "image/jpeg"),
+        lambda: download_object(name),
+        lambda: delete_object(name),
+    ):
+        with pytest.raises(PhotoPublishError, match="Refusing"):
+            call()
+    assert outside.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("below", ["", "photos"])
+def test_photo_folder_under_the_public_firmware_folder_is_refused(monkeypatch, tmp_path, below):
+    monkeypatch.setenv("PLUG_PHOTO_DIR", str(tmp_path / "firmware-images" / below))
+
+    with pytest.raises(PhotoPublishError, match="public firmware folder"):
+        upload_object("plug-1/ab.jpg", b"x", "image/jpeg")
+    assert not (tmp_path / "firmware-images").exists()
+
+
+def test_warns_once_when_the_folder_is_not_a_volume(monkeypatch, caplog):
+    monkeypatch.setattr(photo_publish, "_warned_not_a_volume", False)
+    monkeypatch.setattr(photo_publish.os.path, "ismount", lambda path: False)
+
+    with caplog.at_level(logging.WARNING, logger="amphive.photo_publish"):
+        upload_object("plug-1/a.jpg", b"x", "image/jpeg")
+        upload_object("plug-1/b.jpg", b"x", "image/jpeg")
+
+    assert caplog.text.count("not a mounted volume") == 1
+
+
+def test_no_warning_when_the_folder_is_a_volume(monkeypatch, photo_dir, caplog):
+    monkeypatch.setattr(photo_publish, "_warned_not_a_volume", False)
+    mount = os.path.realpath(photo_dir)
+    monkeypatch.setattr(photo_publish.os.path, "ismount", lambda path: path == mount)
+
+    with caplog.at_level(logging.WARNING, logger="amphive.photo_publish"):
+        upload_object("plug-1/a.jpg", b"x", "image/jpeg")
+
+    assert "not a mounted volume" not in caplog.text

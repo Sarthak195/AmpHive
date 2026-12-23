@@ -1,155 +1,104 @@
 """
-Keyless plug-photo storage: upload, download and delete driver-submitted
-charger photos on a PRIVATE GCS bucket (``gs://amphive-plug-photos`` by
-default, prod sets ``amphive-plug-photos-2``) using the VM's own
-service-account identity.
+Plug-photo storage: driver-submitted charger photos as files in a PRIVATE folder
+on the server's disk (``PLUG_PHOTO_DIR``, the ``plug_photos`` volume).
 
-Shaped exactly like ``services/firmware_publish.py`` (read its docstring for the
-full rationale): keyless Application Default Credentials from the GCE metadata
-server, the GCS JSON API over an ``AuthorizedSession``, and deliberately NO
-``google-cloud-storage`` / ``boto3`` dependency, only ``google-auth`` +
-``requests``, both already required. The bucket is NOT public (no allUsers
-binding, ever): a pending photo must not be reachable before a CPO approves it.
-The backend serves the bytes itself (GET /api/plugs/{id}/photos/{pid}/image in
-routers/plugs.py), checking the moderation status on every read.
+No web server serves this folder: a pending photo must not be reachable before a
+CPO approves it, so the only way out is the backend's image route (GET
+/api/plugs/{id}/photos/{pid}/image in routers/plugs.py), which checks the
+moderation status on every read. Files are 0600 and are never kept under the
+firmware folder, which is public.
 
-Difference from firmware_publish: this stores arbitrary image bytes (so
-``content_type`` is passed through, not hard-coded to octet-stream), reads them
-back for the image route, and supports DELETE, because a CPO REJECTING a photo
-must remove the object, not just hide the row.
-
-INFRA PREREQUISITE (one-time, operator-gated): the compute service account needs
-``roles/storage.objectAdmin`` (create + delete) on ``gs://amphive-plug-photos``.
-See deploy/docs/plug_photo_publishing.md. Kept small, synchronous, and mockable:
-routers offload it with ``asyncio.to_thread`` and tests patch these functions
-without touching the network.
+Synchronous on purpose: routers offload these functions with
+``asyncio.to_thread``.
 """
+import logging
 import os
-import urllib.parse
 from typing import Optional
 
-import google.auth
-import google.auth.transport.requests
+from backend.services.firmware_publish import firmware_image_dir, write_atomically
 
-DEFAULT_BUCKET = "amphive-plug-photos"
+logger = logging.getLogger("amphive.photo_publish")
 
-# Create + delete both need the read_write scope.
-_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write"
+DEFAULT_PHOTO_DIR = "data/plug-photos"
 
-_MAX_ERR_CHARS = 500
-_TIMEOUT_SEC = 120
+_warned_not_a_volume = False
 
 
 class PhotoPublishError(RuntimeError):
-    """Uploading/deleting a plug photo to/from the storage bucket failed:
-    credential acquisition, the HTTP call itself, or a non-2xx GCS response.
-    The router maps this to a 502."""
+    """Reading, writing or deleting a stored plug photo failed (refused name or
+    disk error). The router maps this to a 500."""
 
 
-def _bucket() -> str:
-    return os.getenv("PLUG_PHOTO_GCS_BUCKET", DEFAULT_BUCKET)
+def _root() -> str:
+    return os.path.realpath(os.getenv("PLUG_PHOTO_DIR") or DEFAULT_PHOTO_DIR)
 
 
-def _session():
-    try:
-        credentials, _project = google.auth.default(scopes=[_SCOPE])
-        return google.auth.transport.requests.AuthorizedSession(credentials)
-    except Exception as exc:  # DefaultCredentialsError, RefreshError, ...
+def _path(filename: str) -> str:
+    """Full path of ``filename`` inside the photo folder. Raises for a name that
+    resolves outside it, and for a photo folder inside the public firmware one."""
+    root = _root()
+    public = os.path.realpath(firmware_image_dir())
+    if root == public or root.startswith(public + os.sep):
         raise PhotoPublishError(
-            f"Could not obtain GCP credentials for gs://{_bucket()}: {exc}"
-        ) from exc
+            f"PLUG_PHOTO_DIR ({root}) is inside the public firmware folder ({public})."
+        )
+    path = os.path.realpath(os.path.join(root, filename))
+    if not path.startswith(root + os.sep):
+        raise PhotoPublishError(f"Refusing photo name {filename!r}.")
+    return path
+
+
+def _warn_if_not_on_a_volume() -> None:
+    """Say once per process that nothing is mounted at or above the photo
+    folder, so its files would not outlive the container."""
+    global _warned_not_a_volume
+    if _warned_not_a_volume:
+        return
+    path = root = _root()
+    while path != os.path.dirname(path):  # stop before "/", always a mount
+        if os.path.ismount(path):
+            return
+        path = os.path.dirname(path)
+    _warned_not_a_volume = True
+    logger.warning(
+        "Plug photo folder %s is not a mounted volume: photos in it are lost at "
+        "the next deploy.",
+        root,
+    )
 
 
 def upload_object(filename: str, data: bytes, content_type: str) -> str:
-    """Upload ``data`` to ``gs://<bucket>/<filename>`` with the given
-    ``content_type`` and return its ``gs://`` URI (not a public URL: the bucket
-    is private). Synchronous/blocking:
-    call OFF the event loop (``asyncio.to_thread``). Raises ``PhotoPublishError``
-    on any failure."""
-    bucket = _bucket()
-    session = _session()
-
-    upload_url = (
-        "https://storage.googleapis.com/upload/storage/v1/b/"
-        f"{urllib.parse.quote(bucket, safe='')}/o"
-        f"?uploadType=media&name={urllib.parse.quote(filename, safe='')}"
-    )
+    """Store ``data`` as ``filename`` ("plug-12/<hex>.jpg") and return
+    ``local:<filename>`` for the row's ``url`` column: deliberately not a web
+    address, and never sent to clients. ``content_type`` is not stored, the
+    image route derives it from the extension. Raises ``PhotoPublishError``."""
+    path = _path(filename)
+    _warn_if_not_on_a_volume()
     try:
-        resp = session.post(
-            upload_url,
-            data=data,
-            headers={"Content-Type": content_type},
-            timeout=_TIMEOUT_SEC,
-        )
-    except Exception as exc:  # requests.RequestException (network/DNS/timeout)
-        raise PhotoPublishError(
-            f"Network error uploading photo to gs://{bucket}/{filename}: {exc}"
-        ) from exc
-
-    if not (200 <= resp.status_code < 300):
-        body = (resp.text or "")[:_MAX_ERR_CHARS]
-        raise PhotoPublishError(
-            f"GCS upload of {filename} to gs://{bucket} failed "
-            f"(HTTP {resp.status_code}): {body}"
-        )
-
-    return f"gs://{bucket}/{filename}"
+        write_atomically(path, data, 0o600)
+    except OSError as exc:
+        raise PhotoPublishError(f"Could not write photo {filename}: {exc}") from exc
+    return f"local:{filename}"
 
 
 def download_object(filename: str) -> Optional[bytes]:
-    """Read ``gs://<bucket>/<filename>``'s bytes, or None if it does not exist
-    (404). Synchronous/blocking, call OFF the event loop. Raises
-    ``PhotoPublishError`` on any other failure."""
-    bucket = _bucket()
-    session = _session()
-
-    get_url = (
-        "https://storage.googleapis.com/storage/v1/b/"
-        f"{urllib.parse.quote(bucket, safe='')}/o/"
-        f"{urllib.parse.quote(filename, safe='')}?alt=media"
-    )
+    """The stored bytes of ``filename``, or None if there is no such file.
+    Raises ``PhotoPublishError`` on any other failure."""
     try:
-        resp = session.get(get_url, timeout=_TIMEOUT_SEC)
-    except Exception as exc:
-        raise PhotoPublishError(
-            f"Network error reading photo gs://{bucket}/{filename}: {exc}"
-        ) from exc
-
-    if resp.status_code == 404:
+        with open(_path(filename), "rb") as f:
+            return f.read()
+    except FileNotFoundError:
         return None
-    if not (200 <= resp.status_code < 300):
-        body = (resp.text or "")[:_MAX_ERR_CHARS]
-        raise PhotoPublishError(
-            f"GCS read of {filename} from gs://{bucket} failed "
-            f"(HTTP {resp.status_code}): {body}"
-        )
-    return resp.content
+    except OSError as exc:
+        raise PhotoPublishError(f"Could not read photo {filename}: {exc}") from exc
 
 
 def delete_object(filename: str) -> None:
-    """Delete ``gs://<bucket>/<filename>``. Synchronous/blocking, call OFF the
-    event loop. A 404 is treated as success (already gone). Raises
+    """Delete ``filename``. A missing file is success (already gone). Raises
     ``PhotoPublishError`` on any other failure."""
-    bucket = _bucket()
-    session = _session()
-
-    delete_url = (
-        "https://storage.googleapis.com/storage/v1/b/"
-        f"{urllib.parse.quote(bucket, safe='')}/o/"
-        f"{urllib.parse.quote(filename, safe='')}"
-    )
     try:
-        resp = session.delete(delete_url, timeout=_TIMEOUT_SEC)
-    except Exception as exc:
-        raise PhotoPublishError(
-            f"Network error deleting photo gs://{bucket}/{filename}: {exc}"
-        ) from exc
-
-    if resp.status_code == 404:
-        return  # already gone, deleting a rejected photo is idempotent
-    if not (200 <= resp.status_code < 300):
-        body = (resp.text or "")[:_MAX_ERR_CHARS]
-        raise PhotoPublishError(
-            f"GCS delete of {filename} from gs://{bucket} failed "
-            f"(HTTP {resp.status_code}): {body}"
-        )
+        os.remove(_path(filename))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise PhotoPublishError(f"Could not delete photo {filename}: {exc}") from exc

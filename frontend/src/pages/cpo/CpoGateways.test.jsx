@@ -51,9 +51,9 @@ const GATEWAYS = [
 ];
 
 const RELEASES = [
-  { id: 3, version: '2.4.0-direct', url: 'https://storage.googleapis.com/amphive-fw/2.4.0.bin', notes: 'adds sub-16A cap enforcement' },
-  { id: 2, version: '2.3.0', url: 'https://storage.googleapis.com/amphive-fw/2.3.0.bin', notes: null },
-  { id: 1, version: '2.0.0', url: 'https://storage.googleapis.com/amphive-fw/2.0.0.bin', notes: null },
+  { id: 3, version: '2.4.0-direct', url: 'https://fw.amphive.app:8443/2.4.0.bin', notes: 'adds sub-16A cap enforcement' },
+  { id: 2, version: '2.3.0', url: 'https://fw.amphive.app:8443/2.3.0.bin', notes: null },
+  { id: 1, version: '2.0.0', url: 'https://fw.amphive.app:8443/2.0.0.bin', notes: null },
 ];
 
 const mockApiRoutes = ({ gateways = GATEWAYS, releases = RELEASES } = {}) => {

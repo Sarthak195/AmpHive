@@ -16,7 +16,6 @@ that function's session-state caveat), paginated lists return
 """
 import asyncio
 import logging
-import os
 import secrets
 import struct
 from datetime import datetime, timedelta, timezone
@@ -62,6 +61,7 @@ from backend.services.api_tokens import revoke_user_api_tokens
 from backend.services.audit import try_record_audit
 from backend.services.firmware_publish import (
     FirmwarePublishError,
+    firmware_public_url,
     upload_firmware_image,
 )
 from backend.services.money import ZERO_MONEY, to_money
@@ -1068,9 +1068,8 @@ async def admin_create_firmware_release(
     (feat/ota-version-picker — replaces hand-pasting a firmware URL).
 
     This does NOT upload/host the binary — `req.url` must already be a
-    reachable published image (today: `gs://amphive-fw`, see
-    docs/FIRMWARE.md §7 "Publishing an OTA image" /
-    deploy/scripts/publish_firmware.ps1). To upload the .bin itself, use POST
+    reachable published image (see docs/FIRMWARE.md §7 "Publishing an OTA
+    image"). To upload the .bin itself, use POST
     /api/admin/firmware-releases/upload.
 
     Re-registering a version that exists but is DEACTIVATED overwrites its
@@ -1141,10 +1140,10 @@ async def admin_upload_firmware_release(
     notes: Optional[str] = None,
 ):
     """
-    Upload an OTA firmware binary directly, PUBLISH it to the public GCS
-    bucket gs://amphive-fw, and register it as a release — the "no more
-    hand-publishing with gcloud" flow that complements POST
-    /api/admin/firmware-releases (register a URL you published yourself).
+    Upload an OTA firmware binary directly, PUBLISH it from the server's disk,
+    and register it as a release: the "no more publishing by hand" flow that
+    complements POST /api/admin/firmware-releases (register a URL you
+    published yourself).
 
     RAW body, NOT multipart: the request body IS the .bin (no python-multipart
     dependency). The image is validated as a genuine amphive-gateway ESP32 app
@@ -1152,14 +1151,10 @@ async def admin_upload_firmware_release(
     embedded project_name/version) before anything is stored — the version and
     filename are read out of the image itself, not trusted from the client.
 
-    The bytes are uploaded to gs://amphive-fw (keyless, via the VM's own
-    service-account identity — see services/firmware_publish.py) and the
-    registered `url` is the public bucket URL
-    (https://storage.googleapis.com/amphive-fw/amphive-gateway-<ver>.bin), so a
-    fielded gateway fetches it over https from the same host every historically-
-    successful OTA used. This replaced the old self-hosted path
-    (GET /api/firmware/images/{filename}), which real devices could not download
-    reliably and which vanished on redeploy (docs/TODO.md 2026-08-04 backlog).
+    The bytes are written into FIRMWARE_IMAGE_DIR (services/firmware_publish.py)
+    and the registered `url` is <FIRMWARE_PUBLIC_BASE_URL>/amphive-gateway-<ver>.bin,
+    by default https://fw.amphive.app:8443/, the fw-nginx server that a fielded
+    gateway can download from.
     Metadata (version/url/notes) is still validated by instantiating
     AdminFirmwareReleaseCreateRequest, reusing its exact version regex +
     https-only rule. Re-uploading a DEACTIVATED version re-publishes the bytes
@@ -1200,13 +1195,9 @@ async def admin_upload_firmware_release(
 
     filename = f"{_FIRMWARE_PROJECT_NAME}-{version}.bin"
 
-    # New uploads publish to the public bucket gs://amphive-fw and register the
-    # bucket URL (the self-hosted origin URL is gone — see the docstring). The
-    # bucket name is overridable via FIRMWARE_GCS_BUCKET; the URL is
-    # deterministic, so we build it here to validate the metadata BEFORE
-    # spending a network round-trip on the upload.
-    bucket = os.getenv("FIRMWARE_GCS_BUCKET", "amphive-fw")
-    url = f"https://storage.googleapis.com/{bucket}/{filename}"
+    # The URL is deterministic, so build it here and validate the metadata
+    # BEFORE writing anything.
+    url = firmware_public_url(filename)
 
     # Reuse the create endpoint's schema so the version regex + https-only URL
     # rule are enforced identically before we publish anything.
@@ -1237,16 +1228,16 @@ async def admin_upload_firmware_release(
             detail=f"Firmware release '{validated.version}' is already registered.",
         )
 
-    # Publish the bytes to gs://amphive-fw. upload_firmware_image is a
-    # synchronous, blocking HTTP call (keyless ADC + requests), so offload it
-    # off the event loop — same asyncio.to_thread pattern used for smtplib /
-    # razorpay elsewhere in the backend.
+    # Write the bytes to disk. upload_firmware_image blocks (it fsyncs), so
+    # offload it off the event loop, same asyncio.to_thread pattern used for
+    # smtplib / razorpay elsewhere in the backend.
     try:
         public_url = await asyncio.to_thread(upload_firmware_image, filename, body)
     except FirmwarePublishError as exc:
+        logger.exception(f"Could not store firmware image {filename}")
         raise HTTPException(
-            status_code=502,
-            detail=f"Failed to publish firmware image to the storage bucket: {exc}",
+            status_code=500,
+            detail=f"Failed to store the firmware image on the server: {exc}",
         )
 
     size_bytes = len(body)
