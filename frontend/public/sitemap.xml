@@ -10,11 +10,12 @@
   (cpo.amphive.app) serves this same file, but a sitemap names the URLs it is
   a sitemap OF — these driver URLs — not the host that happened to serve it.
 
-  <lastmod> is 2026-08-18 for every entry, and that is a substantiated date,
-  not a placeholder: it is the day this branch shipped the /privacy, /refunds,
-  /contact and /charging-credit-terms pages and rewrote the landing/map heads,
-  and it matches LAST_UPDATED in src/utils/legal.js, which is the date printed
-  on the legal pages themselves. Bump an entry only when that page's content
+  <lastmod> is a substantiated date, not a placeholder. 2026-08-18 is the day
+  this branch shipped the /privacy, /refunds, /contact and
+  /charging-credit-terms pages and rewrote the landing/map heads. /privacy is
+  2026-12-23, when its hosting, third-party and backup text changed; that
+  matches LAST_UPDATED in src/utils/legal.js, which is the date printed on the
+  legal pages themselves. Bump an entry only when that page's content
   actually changes — a lastmod that moves on every deploy is noise crawlers
   learn to ignore.
 
@@ -59,7 +60,7 @@
   </url>
   <url>
     <loc>https://amphive.app/privacy</loc>
-    <lastmod>2026-08-18</lastmod>
+    <lastmod>2026-12-23</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.4</priority>
   </url>
