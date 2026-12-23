@@ -104,7 +104,8 @@ def _mask_emails_in(text: str) -> str:
 
 
 class PiiRedactionFilter(logging.Filter):
-    """Masks email addresses in the message body and in the known PII extras.
+    """Masks email addresses in the message body, the exception text and the
+    known PII extras.
 
     A Filter (not a Formatter) so it runs once, before formatting, and applies
     to both JsonFormatter and PlainFormatter. Set `LOG_REDACT_PII=0` to turn
@@ -116,6 +117,13 @@ class PiiRedactionFilter(logging.Filter):
             value = getattr(record, key, None)
             if isinstance(value, str) and "@" in value:
                 setattr(record, key, mask_email(value))
+
+        # An exception message often quotes the address (SMTP, database
+        # errors). Formatters reuse exc_text when it is already set.
+        if record.exc_info:
+            record.exc_text = _mask_emails_in(
+                record.exc_text or logging.Formatter().formatException(record.exc_info)
+            )
 
         # Render msg % args once and mask the result. Only replace the record's
         # msg/args when a mask actually applied, so unaffected records keep
@@ -174,7 +182,8 @@ class JsonFormatter(logging.Formatter):
             payload[key] = _json_safe(value)
 
         if record.exc_info:
-            payload["exc_info"] = self.formatException(record.exc_info)
+            # exc_text is the copy PiiRedactionFilter masked.
+            payload["exc_info"] = record.exc_text or self.formatException(record.exc_info)
         if record.stack_info:
             payload["stack_info"] = self.formatStack(record.stack_info)
 

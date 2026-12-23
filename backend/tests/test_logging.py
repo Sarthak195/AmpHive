@@ -23,6 +23,7 @@ independent of test order/other tests' leftover state.
 import contextvars
 import json
 import logging
+import sys
 from datetime import datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -34,6 +35,7 @@ from backend.logging_config import (
     UNSET_CORRELATION_ID,
     CorrelationIdFilter,
     JsonFormatter,
+    PiiRedactionFilter,
     PlainFormatter,
     get_correlation_id,
     set_correlation_id,
@@ -195,6 +197,26 @@ def test_plain_formatter_includes_correlation_id_level_and_message():
     assert "req-plain-1" in line
     assert "hello plain" in line
     assert "INFO" in line
+
+
+# ============================================================================
+# PII redaction of exception text
+# ============================================================================
+
+@pytest.mark.parametrize("formatter", [JsonFormatter(), PlainFormatter()], ids=["json", "plain"])
+def test_emails_in_exception_text_are_masked(formatter):
+    record = _make_record(msg="send failed", level=logging.ERROR)
+    try:
+        raise ValueError("recipient refused: driver@example.com")
+    except ValueError:
+        record.exc_info = sys.exc_info()
+    PiiRedactionFilter().filter(record)
+    CorrelationIdFilter().filter(record)
+
+    out = formatter.format(record)
+
+    assert "driver@example.com" not in out
+    assert "d***r@example.com" in out
 
 
 # ============================================================================
