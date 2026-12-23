@@ -3,8 +3,8 @@
 #
 # Copies firmware/build/amphive-gateway.bin over SSH into the server's firmware
 # volume under a versioned name (version read from PROJECT_VER in
-# firmware/CMakeLists.txt), checks that it downloads from
-# https://fw.amphive.app:8443 with the right length, and prints the
+# firmware/CMakeLists.txt), checks that it downloads from the firmware address
+# in vm_target.ps1 with the right length, and prints the
 # firmware-release registration call (feat/ota-version-picker, 2026-08-02) so
 # the version shows up in the CPO portal's OTA dropdown, plus the raw
 # admin-only OTA-trigger call for a direct/unregistered push. It does NOT
