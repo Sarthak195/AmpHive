@@ -155,8 +155,8 @@ export default function Privacy() {
               Google&rdquo;, Google tells us the verified email address and a
               stable account identifier. The emails the app sends you
               (verification, password reset, receipts and the like) go out
-              through Gmail. Google Drive also holds one private archive copy
-              of the database, made when we moved servers in November 2026.
+              through Gmail. Google Drive also holds a private archive of our
+              old server, including database backups made up to November 2026.
             </li>
             <li>
               <strong>OpenStreetMap</strong>: the charger map loads its map
@@ -217,7 +217,7 @@ export default function Privacy() {
             <li><strong>Detailed charger telemetry</strong>: pruned automatically (currently after 90 days). Your session totals remain.</li>
             <li><strong>Forwarded charger diagnostic logs</strong>: pruned automatically (currently after 14 days).</li>
             <li><strong>Database backups</strong>: made every night. The copies on our server and in Oracle&apos;s storage are kept for at most 30 days, so data you delete disappears from them within that time.</li>
-            <li><strong>Other backup copies</strong>: the operator also keeps recent backups on a private computer, and one archive copy from the November 2026 server move in private Google Drive storage. These two do not follow the 30-day limit.</li>
+            <li><strong>Other backup copies</strong>: the operator also keeps copies of backups on a private computer, and an archive of the old server and its backups in private Google Drive storage. These do not follow the 30-day limit.</li>
           </ul>
         </section>
 
