@@ -87,3 +87,22 @@ def test_provision_rejects_bad_identifiers(monkeypatch):
         asyncio.run(db._provision_runtime_role(_Boom(), 'bad"role', "pw", "amphive"))
     with pytest.raises(RuntimeError):
         asyncio.run(db._provision_runtime_role(_Boom(), "amphive_app", "pw", "bad-db"))
+
+
+def test_sql_errors_do_not_carry_bound_values(monkeypatch):
+    """A failed statement is logged with its traceback; its parameters (emails,
+    names, password hashes) must not be in it. Holds for the runtime engine and
+    for the owner engine that init_db builds."""
+    db = _load_db(monkeypatch)
+    assert db.engine.sync_engine.hide_parameters is True
+
+    owner_kwargs = {}
+
+    def fake_create_async_engine(url, **kwargs):
+        owner_kwargs.update(kwargs)
+        raise LookupError("stop before connecting")
+
+    monkeypatch.setattr(db, "create_async_engine", fake_create_async_engine)
+    with pytest.raises(LookupError):
+        asyncio.run(db.init_db())
+    assert owner_kwargs.get("hide_parameters") is True

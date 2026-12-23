@@ -97,6 +97,8 @@ engine = create_async_engine(
     max_overflow=10,
     pool_pre_ping=True,
     echo=False,  # Set to True for SQL query logging during debugging
+    # Keep bound values (emails, names, password hashes) out of error tracebacks.
+    hide_parameters=True,
 )
 
 # Session factory — produces AsyncSession instances bound to the engine.
@@ -247,7 +249,9 @@ async def init_db():
         inspector = inspect(sync_conn)
         return inspector.has_table("alembic_version"), inspector.has_table("users")
 
-    owner_engine = create_async_engine(DATABASE_URL, pool_pre_ping=True, echo=False)
+    owner_engine = create_async_engine(
+        DATABASE_URL, pool_pre_ping=True, echo=False, hide_parameters=True
+    )
     try:
         async with owner_engine.connect() as conn:
             has_alembic, has_users = await conn.run_sync(_inspect)
