@@ -1,0 +1,71 @@
+# Checks the live site from outside, every hour and on demand (Actions tab).
+# When a run fails, GitHub mails the owner: the user who last changed the cron
+# line, if Actions mail is on in their notification settings. In a public
+# repository GitHub pauses schedules after 60 days without repository activity:
+# re-enable the workflow on the Actions tab. No secrets.
+name: Uptime
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CA_FILE: deploy/config/mqtt-certs/ca.crt
+      FIRMWARE_URL: https://fw.amphive.app:8443/amphive-gateway-2.10.0-direct.bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the site, firmware host, broker and certificates
+        shell: bash
+        run: |
+          # shellcheck disable=SC2329  # the check functions are called through check
+          failed=0
+          # check NAME COMMAND...: three tries 30 s apart, so one blip sends no mail.
+          check() {
+            local name=$1 try
+            shift
+            for try in 1 2 3; do
+              if "$@"; then echo "OK: $name"; return 0; fi
+              [ "$try" = 3 ] || sleep 30
+            done
+            echo "::error::FAILED: $name"
+            failed=1
+          }
+          # curl verifies the certificate by default.
+          status_2xx() {
+            local code
+            code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$@")
+            echo "HTTP $code"
+            [[ $code == 2* ]]
+          }
+          # The broker's certificate comes from the project's own CA, the one the
+          # gateways trust.
+          broker_tls() {
+            timeout 20 openssl s_client -connect mqtt.amphive.app:8883 -servername mqtt.amphive.app \
+              -CAfile "$CA_FILE" -no-CApath -no-CAstore \
+              -verify_hostname mqtt.amphive.app -verify_return_error </dev/null >/dev/null
+          }
+          valid_14_days() {
+            timeout 20 openssl s_client -connect "$1" -servername "${1%:*}" </dev/null 2>/dev/null \
+              | openssl x509 -noout -checkend $((14 * 86400))
+          }
+
+          check "https://amphive.app/api/status answers 2xx" status_2xx https://amphive.app/api/status
+          check "firmware file on fw.amphive.app:8443" status_2xx --head "$FIRMWARE_URL"
+          if [ -f "$CA_FILE" ]; then
+            check "TLS handshake with mqtt.amphive.app:8883" broker_tls
+          else
+            echo "::warning::$CA_FILE is not in git: broker handshake not checked"
+          fi
+          for host in amphive.app:443 cpo.amphive.app:443 fw.amphive.app:8443 mqtt.amphive.app:8883; do
+            check "certificate of $host is good for 14 more days" valid_14_days "$host"
+          done
+          exit "$failed"
