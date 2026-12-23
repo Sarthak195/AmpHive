@@ -15,15 +15,15 @@ with ``asyncio.to_thread``.
 import contextlib
 import os
 import re
-import tempfile
+import uuid
 
 DEFAULT_IMAGE_DIR = "data/firmware-images"
 DEFAULT_PUBLIC_BASE_URL = "https://fw.amphive.app:8443"
 
 # The one file-name shape that is ever written here or served by
 # routers/firmware_images.py (amphive-gateway-<version>.bin). No slashes, so a
-# matching name cannot leave the folder.
-FIRMWARE_FILENAME_RE = re.compile(r"amphive-gateway-[0-9A-Za-z._-]+\.bin")
+# matching name cannot leave the folder. Versions have at most 32 characters.
+FIRMWARE_FILENAME_RE = re.compile(r"amphive-gateway-[0-9A-Za-z._-]{1,64}\.bin")
 
 
 class FirmwarePublishError(RuntimeError):
@@ -41,19 +41,23 @@ def firmware_public_url(filename: str) -> str:
     return f"{base.rstrip('/')}/{filename}"
 
 
-def write_atomically(path: str, data: bytes, mode: int) -> None:
+def _owner_only(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def write_atomically(path: str, data: bytes, private: bool = False) -> None:
     """Write ``data`` to a temporary file beside ``path`` and rename it into
-    place, so a reader never sees half a file. ``mode`` is set before the rename
-    because temporary files start as 0600. Raises ``OSError``."""
+    place, so a reader never sees half a file. A ``private`` file can be read by
+    this process's user only (0600); any other gets the default permissions
+    (0644 in the container). Raises ``OSError``."""
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".", suffix=".tmp")
+    tmp = os.path.join(folder, f".{uuid.uuid4().hex}.tmp")
     try:
-        with os.fdopen(fd, "wb") as f:
+        with open(tmp, "xb", opener=_owner_only if private else None) as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -73,8 +77,8 @@ def upload_firmware_image(filename: str, data: bytes) -> str:
         raise FirmwarePublishError(f"Refusing firmware file name {filename!r}.")
     folder = firmware_image_dir()
     try:
-        # 0644: nginx in another container has to read it.
-        write_atomically(os.path.join(folder, filename), data, 0o644)
+        # Not private: nginx in another container has to read it.
+        write_atomically(os.path.join(folder, filename), data)
     except OSError as exc:
         raise FirmwarePublishError(f"Could not write {filename} to {folder}: {exc}") from exc
     return firmware_public_url(filename)

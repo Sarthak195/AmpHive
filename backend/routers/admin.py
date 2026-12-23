@@ -1234,7 +1234,7 @@ async def admin_upload_firmware_release(
     try:
         public_url = await asyncio.to_thread(upload_firmware_image, filename, body)
     except FirmwarePublishError as exc:
-        logger.exception(f"Could not store firmware image {filename}")
+        logger.exception("Could not store a firmware image")
         raise HTTPException(
             status_code=500,
             detail=f"Failed to store the firmware image on the server: {exc}",

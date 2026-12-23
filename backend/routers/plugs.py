@@ -1563,7 +1563,7 @@ async def upload_plug_photo(
     try:
         url = await asyncio.to_thread(upload_object, object_name, body, content_type)
     except PhotoPublishError:
-        logger.exception("Failed to store plug photo %s", object_name)
+        logger.exception("Failed to store a plug photo")
         raise HTTPException(
             status_code=500,
             detail="Could not save the photo. Please try again later.",

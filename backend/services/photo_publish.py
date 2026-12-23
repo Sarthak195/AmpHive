@@ -75,7 +75,7 @@ def upload_object(filename: str, data: bytes, content_type: str) -> str:
     path = _path(filename)
     _warn_if_not_on_a_volume()
     try:
-        write_atomically(path, data, 0o600)
+        write_atomically(path, data, private=True)
     except OSError as exc:
         raise PhotoPublishError(f"Could not write photo {filename}: {exc}") from exc
     return f"local:{filename}"

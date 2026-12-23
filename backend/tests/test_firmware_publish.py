@@ -57,6 +57,7 @@ def test_upload_overwrites_an_existing_file(store):
 
 
 @pytest.mark.parametrize("name", [
+    "amphive-gateway-" + "1" * 65 + ".bin",  # longer than any version
     "passwd",
     "evil.bin",
     "amphive-gateway-2.4.0.txt",
