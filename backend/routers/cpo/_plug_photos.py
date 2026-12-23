@@ -6,7 +6,7 @@ Driver photos are HELD FOR APPROVAL: a new upload is PENDING and invisible on
 the public map until a CPO/admin approves it here. Mirrors _plug_reports.py's
 tenant-scoped list + lifecycle shape. `tenant_id` is denormalized onto PlugPhoto
 at upload (plug -> gateway -> tenant), so the queue is a single indexed equality
-filter, no join. Rejecting also deletes the stored bytes from the private bucket
+filter, no join. Rejecting also deletes the stored file
 (services/photo_publish.delete_object): a rejected photo must actually leave
 storage, not just be hidden. Reject also works on an APPROVED photo (takedown)
 and on a REJECTED one (retries a delete that failed); approve is pending-only.
@@ -120,10 +120,9 @@ async def cpo_reject_plug_photo(
     user: User = Depends(require_cpo_tenant),
     db: AsyncSession = Depends(get_db),
 ):
-    """Reject a photo: mark it REJECTED and delete the stored bytes from the
-    bucket. Works on a pending photo, on an APPROVED one (takes it off the map
+    """Reject a photo: mark it REJECTED and delete the stored file. Works on a pending photo, on an APPROVED one (takes it off the map
     when it was approved by mistake or found abusive later), and on an already
-    REJECTED one (re-runs the delete). The GCS delete is best-effort
+    REJECTED one (re-runs the delete). The delete is best-effort
     (idempotent on 404); a storage error is logged but does not block the
     rejection, and the image route never serves a rejected photo to the public,
     so a failed delete only leaves private bytes behind until a retry."""

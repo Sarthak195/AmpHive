@@ -549,9 +549,9 @@ async def _seed_wave_rows(factory, seeded):
         db.add(PlugReview(plug_id=plug.id, tenant_id=tenant_id, driver_user_id=uid,
                           rating=4, body="Fast and tidy"))
         db.add(PlugPhoto(plug_id=plug.id, tenant_id=tenant_id, uploaded_by_user_id=uid,
-                         url="gs://secret-bucket/p1.jpg", object_name="plug-1/p1.jpg"))
+                         url="local:plug-1/p1.jpg", object_name="plug-1/p1.jpg"))
         db.add(PlugPhoto(plug_id=plug.id, tenant_id=tenant_id, uploaded_by_user_id=uid,
-                         url="gs://secret-bucket/r1.jpg", object_name="plug-1/r1.jpg",
+                         url="local:plug-1/r1.jpg", object_name="plug-1/r1.jpg",
                          status=PlugPhotoStatus.REJECTED))
         db.add(ApiToken(user_id=uid, name="Home Assistant", token_prefix="amph_ab12",
                         token_hash="f" * 64))
@@ -604,7 +604,7 @@ async def test_export_lists_routines_reviews_photos_promos_and_tokens_without_se
     assert doc["account"]["insights_email_month"] == "2026-10"
 
     blob = json.dumps(doc)
-    for forbidden in ("f" * 64, "e" * 64, "WXYZ", "secret-bucket", "plug-1/p1.jpg"):
+    for forbidden in ("f" * 64, "e" * 64, "WXYZ", "local:", "plug-1/p1.jpg"):
         assert forbidden not in blob, f"{forbidden} must never appear in an export"
 
 
