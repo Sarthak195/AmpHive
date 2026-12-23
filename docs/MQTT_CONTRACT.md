@@ -10,9 +10,9 @@
     **outbound** TLS to this hostname, validating the broker cert (SANs carry
     the DNS name and the legacy VM IP) against the embedded AmpHive CA.
     Outbound-only traversal — works behind symmetric NAT/CGNAT with no
-    overlay, STUN, or port-forwards. The address that fw < 2.3.0 hard-codes
-    (`8.231.81.12`) belonged to Google Cloud and was released, so such a gateway
-    cannot reach the broker any more and needs a USB flash. The broker cert
+    overlay, STUN, or port-forwards. The Google Cloud address
+    that fw < 2.3.0 hard-codes was released, so such a gateway cannot reach the
+    broker any more and needs a USB flash. The broker cert
     still carries that IP SAN; it is unused.
   - **`mqtt://100.87.241.70:1883` — overlay-only, legacy/transition (historical)**:
     reachable only over the WireGuard overlay, which was retired by the
