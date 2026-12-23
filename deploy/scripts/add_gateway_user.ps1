@@ -7,22 +7,14 @@
 # client site from another. Redeploys preserve these accounts (deploy.ps1
 # never ships the broker files).
 #
-# Rewritten 2026-10-20 for the relay VM. The old version ran mosquitto_passwd
-# against ~/amphive-relay/mosquitto_passwd and HUP'd a container named
-# amphive-mqtt; on the live box the file is ~/amphive-relay/config/
-# mosquitto_passwd (owner 1883:1883, mode 600), single-file bind-mounted
-# read-only into the broker container amphive-relay-mqtt-1. This script now
-# uploads deploy/scripts/relay_set_gateway_password.sh (the logic of the reset
-# that was verified live on 2026-10-19) to /tmp on the VM and runs it over
-# PLAIN OpenSSH, with the password on STDIN only - never on any command line.
-# That script's header explains the broker-side gotchas (blank lines vs.
-# mosquitto_passwd, the inode-pinning bind mount, verify-by-subscribe). The
-# two that shape THIS file:
-#   - Plain OpenSSH, not `gcloud compute ssh`: on Windows gcloud runs plink,
-#     which auto-accepts the host key by injecting a "y" line into the remote
-#     stdin, so a stdin-fed password would arrive as "y".
-#   - On Windows the repo is checked out with CRLF (core.autocrlf) and bash
-#     chokes on CR, so an LF-only copy of the script is uploaded.
+# Uploads deploy/scripts/relay_set_gateway_password.sh (the logic of the reset
+# that was verified live on 2026-10-19) to /tmp on the production server and
+# runs it over plain OpenSSH, with the password on STDIN only - never on any
+# command line. That script's header explains the broker-side gotchas (blank
+# lines vs. mosquitto_passwd, the inode-pinning bind mount,
+# verify-by-subscribe). One of them shapes THIS file: on Windows the repo is
+# checked out with CRLF (core.autocrlf) and bash chokes on CR, so an LF-only
+# copy of the script is uploaded.
 #
 # Usage:
 #   .\deploy\scripts\add_gateway_user.ps1 -GatewayId 1cc3abb4fb54
@@ -41,20 +33,18 @@
 # while the database shows an active charging session on the gateway's plugs;
 # -Force skips that check (e.g. to lock out a compromised gateway at once).
 #
-# Requires the Windows OpenSSH client (ssh + scp) and the key gcloud created
-# ($HOME\.ssh\google_compute_engine, authorized on the VM through project
-# metadata). The first connection records the VM's host key
-# (StrictHostKeyChecking=accept-new); a CHANGED host key still fails loudly.
+# Requires the Windows OpenSSH client (ssh + scp) and the server key
+# ($HOME\.ssh\oci_amphive, or -KeyFile). The server address and the SSH
+# options are in vm_target.ps1. The server's host key is pinned in
+# deploy/config/prod_known_hosts: a machine with any other key is refused
+# before anything is uploaded or the password is sent.
 # The software agent uses the same account via .env AMPHIVE_MQTT_USER/PASS.
 # =============================================================================
 param(
     [Parameter(Mandatory = $true)][string]$GatewayId,
     [string]$Password,
-    # Defaults: the relay VM's static IP since the 2026-09-04 GCP account move,
-    # and the login gcloud provisions for this box.
-    [string]$VmUser = "Sarthak",
-    [string]$VmIp = "8.235.4.66",
-    [string]$KeyFile = (Join-Path $HOME ".ssh\google_compute_engine"),
+    # Default: the key named in vm_target.ps1.
+    [string]$KeyFile,
     # Reset an existing account even if the database shows an active charging
     # session on the gateway's plugs (or the check can't run).
     [switch]$Force
@@ -83,22 +73,17 @@ if ($Password -notmatch '^[A-Za-z0-9_-]{16,63}$') {
     Fail "Password must be 16-63 chars of [A-Za-z0-9_-]."
 }
 
-foreach ($tool in "ssh", "scp") {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-        Fail "$tool not found - install the Windows OpenSSH client."
-    }
-}
-if (-not (Test-Path $KeyFile)) {
-    Fail "SSH key $KeyFile not found (one 'gcloud compute ssh amphive-relay --zone=us-west1-a' creates and authorizes it)."
-}
+. (Join-Path $PSScriptRoot "vm_target.ps1")
+if ($KeyFile) { $VmKeyFile = $KeyFile }
+Assert-VmAccess
 $src = Join-Path $PSScriptRoot "relay_set_gateway_password.sh"
 if (-not (Test-Path $src)) { Fail "$src not found." }
 
-$target = "$VmUser@$VmIp"
-$sshOpts = @("-i", $KeyFile, "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15")
+$target = $VmTarget
+$sshOpts = Get-VmSshOptions
 $remoteScript = "/tmp/relay_set_gateway_password.sh"
 
-# LF-only, BOM-less copy for the VM.
+# LF-only, BOM-less copy for the server.
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "relay_set_gateway_password.sh"
 $text = [System.IO.File]::ReadAllText($src) -replace "`r`n", "`n"
 [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding($false)))
@@ -107,7 +92,7 @@ Write-Host "Uploading the broker script to ${target}:$remoteScript ..." -Foregro
 & scp @sshOpts $tmp "${target}:$remoteScript"
 $scpRc = $LASTEXITCODE
 Remove-Item $tmp -ErrorAction SilentlyContinue
-if ($scpRc -ne 0) { Fail "scp to $target failed (exit $scpRc) - nothing changed on the VM." }
+if ($scpRc -ne 0) { Fail "scp to $target failed (exit $scpRc) - nothing changed on the server." }
 
 Write-Host "Setting the broker password for '$GatewayId' (sent over stdin) ..." -ForegroundColor Cyan
 # The id (validated above) and the fixed --force flag are the only
@@ -146,11 +131,11 @@ switch ($rc) {
         exit 8
     }
     255 {
-        Write-Host "ssh failed (connection or authentication, exit 255). If it dropped mid-run, check ~/amphive-relay/config/mosquitto_passwd on the VM." -ForegroundColor Red
+        Write-Host "ssh failed (connection or authentication, exit 255). If it dropped mid-run, check $VmStackDir/config/mosquitto_passwd on the server." -ForegroundColor Red
         exit 255
     }
     default {
-        Write-Host "Unexpected exit $rc - check the output above and the passwd file on the VM." -ForegroundColor Red
+        Write-Host "Unexpected exit $rc - check the output above and the passwd file on the server." -ForegroundColor Red
         exit 1
     }
 }

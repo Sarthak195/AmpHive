@@ -42,7 +42,8 @@ only ever touches the backend's `gateways.tenant_id`/`claimed_at` columns
 
 ## Batch steps (per unit)
 
-Do these from a dev workstation with `gcloud` access and an admin AmpHive
+Do these from a dev workstation with the server key `~/.ssh/oci_amphive`
+([new_device_setup.md](new_device_setup.md)) and an admin AmpHive
 account. Repeat per unit; steps B–D can be scripted/batched if you're doing
 more than a handful.
 
@@ -88,11 +89,11 @@ any CPO's `GET /api/cpo/gateways` fleet view, nor in the admin fleet view
 .\deploy\scripts\add_gateway_user.ps1 -GatewayId 1cc3abb4fb54
 ```
 
-> Rewritten 2026-10-20: the script now targets the relay VM directly (plain
-> OpenSSH to `Sarthak@8.235.4.66` by default, password over stdin), generates
-> the password and prints it once. The old `-VmName/-VmZone/-RemoteDir`
-> flags are gone. See [gateway_provisioning.md](gateway_provisioning.md)
-> step B.
+> The script uses plain OpenSSH to the server named in
+> `deploy/scripts/vm_target.ps1` (password over stdin), generates the password
+> and prints it once. It refuses a machine whose host key is not pinned in
+> `deploy/config/prod_known_hosts`. See
+> [gateway_provisioning.md](gateway_provisioning.md) step B.
 
 Because the buyer never opens "Installer options" in the portal (see below),
 **burn this password into the unit's NVS now**, over the same USB/serial
@@ -144,9 +145,9 @@ landed, check `GET /api/cpo/gateways` (as the claiming tenant) or `GET
 **Automatic Mosquitto broker-credential provisioning is not built.** Minting
 a claim code and creating the broker account (step C) are two independent
 admin actions today — claiming a gateway (the buyer's side) only ever
-touches the backend's `gateways` row, never the VM's `mosquitto_passwd` file.
+touches the backend's `gateways` row, never the server's `mosquitto_passwd` file.
 Automating step C would mean either giving the backend shell access to the
-relay VM or standing up an MQTT dynsec/control-plane, both bigger changes
+server or standing up an MQTT dynsec/control-plane, both bigger changes
 than this batch-onboarding pass — see
 [gateway_provisioning.md "Why no auto claim-code / JWT"](gateway_provisioning.md#why-no-auto-claim-code--jwt-decision-2026-07-10)
 for the prior reasoning on why per-gateway static passwd + ACL was chosen
