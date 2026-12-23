@@ -1,69 +1,29 @@
 # =============================================================================
-# AmpHive Relay-Consolidation Docker Compose
+# AmpHive production stack (server: amphive-micro, see deploy/docs/oracle_server.md)
 #
-# Target: amphive-relay (GCP e2-micro, us-west1, 1 GB RAM, free tier). Deployed
-# by the companion deploy/relay/deploy-relay.sh, which lives in $WORKDIR
-# (default ~/amphive on the relay VM) alongside this file, a real .env
-# (deploy/config/.env.template filled in), mosquitto.conf, mqtt-certs/, and the
-# backend/ + frontend/ source trees. See
-# deploy/docs/relay_consolidation_runbook.md for the full cutover plan
-# (restore, DNS repoint, decommission of amphive-vm-in) — that doc is
-# descriptive; THIS FILE is the source of truth for exact service shape if the
-# two ever drift.
+# This is the file the server runs, in /home/ubuntu/amphive-relay. Change it
+# here, then copy it over with deploy/scripts/sync_server_files.sh.
 #
-# Services: same 5 as deploy/docker/docker-compose.tls.yml (db, mqtt, backend,
-# frontend, caddy) — frontend is kept even though it wasn't spelled out in the
-# original 4-service shorthand (db/backend/mqtt/caddy), because Caddy's site
-# block reverse_proxies to frontend:80 (frontend's nginx proxies /api and
-# /socket.io to backend:8000) — dropping it would leave Caddy with nothing to
-# serve. It gets a conservative, ungenerous mem_limit of its own below.
+# Images are built off the server and loaded onto it (no build: keys): an
+# on-server build once took the site down.
 #
-# RAM: this is the whole reason for this file's existence. e2-micro = 1 GB
-# physical, so every service below gets a hard mem_limit (Compose v2 supports
-# this as a plain per-service key, no `deploy:`/swarm needed, since
-# deploy-relay.sh installs the modern `docker compose` plugin). Ceiling sum:
-#   256 (db) + 300 (backend) + 48 (mqtt) + 48 (frontend) + 64 (caddy) = 716 MB
-# That is a CAP per container, not a reservation — actual RSS on a demo/
-# low-traffic box runs well under it — but it still leaves only ~300 MB for
-# the host OS + Docker daemon + build layers. deploy-relay.sh provisions a 2 GB
-# swapfile specifically so a transient burst (a `--build` step, a slow query)
-# gets throttled instead of OOM-killed. If you see restart-looping, check
-# `docker stats --no-stream` and `free -h` before raising any limit here.
-#
-# No top-level `version:` key: Compose Spec / the `docker compose` v2 plugin
-# ignores (warns on) it now, and every field used below (mem_limit,
-# depends_on.condition, healthcheck.start_period, x- extension fields) works
-# without one.
-#
-# LIVE COPY DRIFT: the file actually running on the VM
-# (~/amphive-relay/docker-compose.relay.yml) has drifted from this one: it
-# uses compose-default container names (amphive-relay-<service>-1), is
-# image-pinned (amphive_backend:latest / amphive_frontend:latest, no build:
-# keys), and mounts the broker files from config/ (docs/DEPLOYMENT.md §1).
-# deploy.ps1 never ships this file, so a change made here (e.g. the logging
-# block below) has to be applied to the live copy by hand. The same goes for
-# the backend's cap_drop/no-new-privileges (docs/DEPLOYMENT.md, "Non-root
-# containers").
+# 1 GB of RAM: every service has a mem_limit. It is a cap, not a reservation.
 # =============================================================================
 
-# Log rotation for EVERY service (2026-10-20; previously only mqtt and
-# backend had it). Docker's json-file driver keeps a container's stdout with
-# no size limit unless told otherwise, and this box's disk is as tight as its
-# RAM. db, backend, frontend and caddy keep at most 3 x 10 MB each
-# (x-logging) and mqtt 3 x 5 MB (x-logging-mqtt): about 135 MB in all, and
-# still under the retired prod files' 10m/5 (50 MB per container). These are
-# the values the live copy on the VM gets by hand (LIVE COPY DRIFT above).
-# Logging options apply when a container is CREATED: after changing them,
-# `docker compose up -d` recreates the containers, and the old json log
-# files are deleted along with the old containers.
-x-logging: &default-logging
-  driver: "json-file"
+# The project name sets the container names (amphive-relay-<service>-1) and the
+# volume names (amphive-relay_<volume>). Another name would start the site on
+# empty volumes, so it is pinned here instead of coming from the folder name.
+name: amphive-relay
+
+# Log rotation for every service (2026-10-20): json-file, size-capped.
+# Logging options apply when a container is (re)created.
+x-logging-10m: &logging-10m
+  driver: json-file
   options:
     max-size: "10m"
     max-file: "3"
-
-x-logging-mqtt: &mqtt-logging
-  driver: "json-file"
+x-logging-5m: &logging-5m
+  driver: json-file
   options:
     max-size: "5m"
     max-file: "3"
@@ -71,177 +31,95 @@ x-logging-mqtt: &mqtt-logging
 services:
   db:
     image: postgres:15-alpine
-    container_name: amphive-db
     restart: unless-stopped
-    mem_limit: 256m
-    # Postgres needs more than docker's default 10 s to checkpoint and shut
-    # down on this box; a SIGKILL mid-checkpoint forces crash recovery.
-    stop_grace_period: 60s
-    logging: *default-logging
-    # Tuned down from Postgres' stock defaults (128MB shared_buffers, 100 max
-    # connections) — this box has no room for either, and a single-tenant
-    # demo backend never approaches 20 concurrent connections.
-    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=20"]
-    # Pulls POSTGRES_PASSWORD (matching DATABASE_URL's password) from .env.
-    # POSTGRES_USER/POSTGRES_DB aren't in .env.template, so they're pinned
-    # explicitly here (matches prod's hardcoded "postgres"/"amphive").
-    env_file: .env
+    logging: *logging-10m
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: amphive
-    volumes:
-      # Named volume — survives `docker compose up --build` / container
-      # recreation. This is the ONE volume that must never be lost: it's the
-      # entire point of the zero-data-loss migration (see the runbook).
-      - postgres_data:/var/lib/postgresql/data
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # Tuned down from the stock 128 MB of shared_buffers and 100 connections.
+    command: ["postgres","-c","shared_buffers=32MB","-c","max_connections=20"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    mem_limit: 340m
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL","pg_isready -U postgres"]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      retries: 12
 
   mqtt:
     image: eclipse-mosquitto:2.0
-    container_name: amphive-mqtt
     restart: unless-stopped
-    mem_limit: 48m
-    ports:
-      # Direct-MQTT: gateways/agents dial mqtts://mqtt.amphive.app:8883 (or the
-      # relay's IP directly) from anywhere. Plaintext 1883 is intentionally
-      # NOT published here (matches docker-compose.tls.yml — the whole fleet
-      # is on 8883; the backend reaches 'mqtt:1883' over the internal compose
-      # network, which needs no published port).
-      - "${MQTT_TLS_BIND_IP:-0.0.0.0}:8883:8883"
+    logging: *logging-5m
     volumes:
-      # Config/identity files below are bind mounts, not named volumes — they
-      # are operator-supplied or generated once by deploy-relay.sh, and must
-      # match exactly what's restored from the prod config tarball (per-
-      # gateway credentials live in mosquitto_passwd; losing that file means
-      # re-provisioning every fielded device).
-      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf
-      - ./mosquitto_passwd:/mosquitto/config/passwd
-      - ./mosquitto_acl:/mosquitto/config/acl
-      - ./mqtt-certs:/mosquitto/config/certs:ro
-      - mosquitto_data:/mosquitto/data
-      - mosquitto_log:/mosquitto/log
-    healthcheck:
-      # Authenticates (allow_anonymous=false) using the backend's own account.
-      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/#' -C 1 -W 5 -u ${MQTT_USERNAME} -P ${MQTT_PASSWORD} || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 15s
-    logging: *mqtt-logging
+      # config/ exists only on the server (per-gateway password hashes, broker key).
+      - ./config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./config/mosquitto_passwd:/mosquitto/config/passwd:ro
+      - ./config/mosquitto_acl:/mosquitto/config/acl:ro
+      - ./config/mqtt-certs:/mosquitto/config/certs:ro
+      - mqttdata:/mosquitto/data
+    # TLS only. Plaintext 1883 stays inside the compose network.
+    ports: ["8883:8883"]
+    mem_limit: 64m
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: amphive-backend
+    image: amphive_backend:latest
     restart: unless-stopped
-    # Hardening (non-root image, uid 10001; see docs/DEPLOYMENT.md "Non-root
-    # containers"). The app needs no Linux capability: it binds 8000 (>1024)
-    # and only talks outbound. no-new-privileges blocks setuid escalation.
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 300m
-    # Every backend setting (DATABASE_URL, MQTT_*, JWT_SECRET_KEY, RAZORPAY_*,
-    # coin/GST/reservation config, VAPID, SMTP, ...) comes straight from .env —
-    # .env.template's MQTT_BROKER_HOST=mqtt / MQTT_BROKER_PORT=1883 already
-    # resolve correctly on this compose network, so no per-var overrides are
-    # needed the way prod's compose files spell out ~30 individually (this is
-    # the simplification the env_file switch buys you).
-    env_file: .env
-    volumes:
-      # [Firmware upload] Admin-uploaded OTA .bin images (POST
-      # /api/admin/firmware-releases/upload), served back publicly by GET
-      # /api/firmware/images/{filename}. Named volume so they survive container
-      # recreation / `up --build`. The Dockerfile WORKDIR is /app and
-      # FIRMWARE_IMAGE_DIR defaults to the relative "data/firmware-images",
-      # i.e. /app/data/firmware-images — mount the volume there.
-      - firmware_images:/app/data/firmware-images
-    ports:
-      # Published for VM-local debugging (curl/health polling), same as prod.
-      # Not meant to be reachable from the internet — do not open GCP firewall
-      # tcp:8000 to 0.0.0.0/0; only 80/443 (caddy) and 8883 (mqtt) should be.
-      # Bound to loopback so a redeploy from this repo file can't widen exposure
-      # beyond the VM's own 127.0.0.1-only binding.
-      - "127.0.0.1:8000:8000"
+    logging: *logging-10m
+    env_file: [.env]
     depends_on:
-      db:
-        condition: service_healthy
-      mqtt:
-        condition: service_healthy
-    healthcheck:
-      # No curl in python:3.11-slim by default; urllib avoids adding a package.
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
-    logging: *default-logging
+      db: {condition: service_healthy}
+      mqtt: {condition: service_started}
+    # Loopback only: for health checks on the server itself.
+    ports: ["127.0.0.1:8000:8000"]
+    mem_limit: 340m
+    # Both folders are written by uid 10001. A new plug_photos volume starts out
+    # owned by root and needs one chown (deploy/docs/oracle_server.md).
+    volumes:
+      - firmware_images:/app/data/firmware-images
+      - plug_photos:/app/data/plug-photos
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: amphive-frontend
+    image: amphive_frontend:latest
     restart: unless-stopped
-    # Not explicitly sized in the original 4-service memory budget (db/
-    # backend/mqtt/caddy) — this nginx-alpine static-file server is very
-    # light (typically well under 20 MB RSS), so 48m is a generous ceiling
-    # rather than a real requirement. Kept so Caddy has something to proxy to.
-    mem_limit: 48m
-    # No host port: caddy is the only public web entrypoint and reaches this
-    # container over the internal network as 'frontend:80' (matches
-    # docker-compose.tls.yml).
-    expose:
-      - "80"
-    depends_on:
-      backend:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80/"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    logging: *default-logging
+    logging: *logging-10m
+    depends_on: [backend]
+    mem_limit: 64m
 
   caddy:
     image: caddy:2-alpine
-    container_name: amphive-caddy
     restart: unless-stopped
-    mem_limit: 64m
-    ports:
-      - "80:80"   # ACME HTTP-01 challenge + HTTP->HTTPS redirect
-      - "443:443"
+    logging: *logging-10m
+    ports: ["80:80","443:443"]
     volumes:
-      # Generated once (if missing) by deploy-relay.sh from CADDY_DOMAIN /
-      # CADDY_CPO_DOMAIN / ACME_EMAIL in .env — edit in place afterwards for
-      # changes; the script will not clobber an existing Caddyfile.
-      - ./Caddyfile:/etc/caddy/Caddyfile
-      - caddy_data:/data      # persists the issued Let's Encrypt cert(s) —
-                              # losing this on a redeploy risks ACME rate limits
-      - caddy_config:/config
-    depends_on:
-      frontend:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:80/"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    logging: *default-logging
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - firmware_images:/srv/fw:ro
+    depends_on: [frontend]
+    mem_limit: 64m
+
+  # Gateway firmware downloads, https://fw.amphive.app:8443/<file>. The
+  # gateway's TLS code fails on large TLS records, so this nginx sends small
+  # ones. It serves with the certificate that Caddy gets and renews; the crontab
+  # reloads it weekly. Until that certificate exists it exits and is restarted.
+  fw-nginx:
+    image: nginx:alpine
+    container_name: fw-nginx
+    restart: unless-stopped
+    logging: *logging-10m
+    ports: ["8443:8443"]
+    volumes:
+      - ./fw-nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - firmware_images:/srv/fw:ro
+      - caddydata:/caddydata:ro
+    depends_on: [caddy]
+    mem_limit: 32m
 
 volumes:
-  postgres_data:    # Real prod data, restored — THE volume that must not be lost.
-  mosquitto_data:
-  mosquitto_log:
-  caddy_data:       # Let's Encrypt certs — also must survive redeploys.
-  caddy_config:
-  firmware_images:  # Admin-uploaded OTA images (POST /api/admin/firmware-releases/upload).
+  pgdata: {}
+  mqttdata: {}
+  caddydata: {}
+  firmware_images: {}
+  plug_photos: {}

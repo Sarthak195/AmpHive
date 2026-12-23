@@ -46,9 +46,12 @@
 #   .\deploy\scripts\add_gateway_user.ps1 -GatewayId fakeplug-gw-01
 # Then set MQTT_FAKEPLUG_PASSWORD=<pw> in ~/amphive-relay/.env on the VM.
 #
-# Install/update the files (from repo root), then start it as above:
-#   gcloud compute scp tools/fake_plug.py deploy/docker/docker-compose.fakeplug.yml \
-#       amphive-relay:~/amphive-relay/ --zone=us-west1-a
+# Install/update the files (Git Bash, from the repo root), then start it as above:
+#   scp -i ~/.ssh/oci_amphive -o IdentitiesOnly=yes \
+#       -o UserKnownHostsFile=deploy/config/prod_known_hosts \
+#       -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+#       tools/fake_plug.py deploy/docker/docker-compose.fakeplug.yml \
+#       ubuntu@mqtt.amphive.app:amphive-relay/
 #
 # v2 capabilities available here without any compose change (see
 # tools/fake_plug.py's docstring / --help for the full flag list): the fake
