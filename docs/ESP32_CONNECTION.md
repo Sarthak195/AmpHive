@@ -319,7 +319,8 @@ target.
 > session to the public broker (`mqtts://mqtt.amphive.app:8883`) in the
 > gateway's serial log and an `online` MQTT status. Kept below only as
 > historical reference (see git history prior to 2026-08-02 for the removed
-> `microlink`/`wireguard_lwip` source).
+> `microlink`/`wireguard_lwip` source). The servers and addresses named below
+> are gone: do not run these commands or contact those addresses.
 
 To verify that the unified port architecture (magicsock mode) is functioning correctly and a direct connection is established between the ESP32 and the GCP VM:
 

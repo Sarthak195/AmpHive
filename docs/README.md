@@ -35,7 +35,7 @@ This folder is the **technical reference** for the AmpHive platform, and the
 | [ESP32_CONNECTION.md](ESP32_CONNECTION.md) | Build, flash, and monitor guide for the ESP32 gateway firmware, including toolchain version pins and other-board notes. |
 | [PLUG_CONNECTIVITY_OPTIONS.md](PLUG_CONNECTIVITY_OPTIONS.md) | Survey of every viable plug-to-server connectivity path versus today's ESP32 gateway, and a recommendation for a plug-and-play client. |
 | [AMPHIVE_AGENT.md](AMPHIVE_AGENT.md) | A Home-Assistant-style local hub that discovers multi-brand smart plugs on a client's LAN and bridges them into the existing MQTT contract. |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | How the system is deployed (GCP VM + Docker Compose), the helper scripts, and the K8s manifests. |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | How the system is deployed (Oracle Cloud server + Docker Compose), the helper scripts, and the K8s manifests. |
 | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | Honest "what works / what's a stub / what's aspirational" matrix and the full list of doc-vs-code discrepancies. |
 | [SECURITY.md](SECURITY.md) | Committed secrets, the open MQTT broker, auth gaps, and remediation notes. |
 | [MAINTAINER_GUIDE.md](MAINTAINER_GUIDE.md) | Operational "how to work on and run this" guide for whoever owns the repo next. |
@@ -52,5 +52,5 @@ This folder is the **technical reference** for the AmpHive platform, and the
 - **`backend/`** — FastAPI app (REST routes across 10 routers in `routers/`, schemas in `schemas.py`, assembly-only `main.py` — see [API_REFERENCE](API_REFERENCE.md) for the current route count), SQLAlchemy 2.0 + async PostgreSQL with Alembic migrations, authenticated MQTT bridge, Razorpay payments, and Socket.io live telemetry with time-series persistence (90-day retention). See [API_REFERENCE](API_REFERENCE.md) / [DATA_MODEL](DATA_MODEL.md).
 - **`frontend/`** — React 19 + Vite SPA (driver web app). Login/register, plug-ID charging, live Socket.io session monitor, Razorpay top-up, charger groups. See [ARCHITECTURE](ARCHITECTURE.md#frontend).
 - **`firmware/`** — ESP32-C3 (ESP-IDF) gateway. Direct MQTT/TLS transport + control loop + safety watchdogs, with a **real KLAP v2** Tapo plug driver (the retired `microlink` Tailscale client was removed 2026-08-02). See [FIRMWARE](FIRMWARE.md).
-- **`deploy/`** — Docker Compose (dev/prod), GCP deploy scripts, K8s manifests, Mosquitto configs, and runbooks. See [DEPLOYMENT](DEPLOYMENT.md).
+- **`deploy/`** — Docker Compose (dev/prod), deploy scripts, K8s manifests, Mosquitto configs, and runbooks. See [DEPLOYMENT](DEPLOYMENT.md).
 - **`tools/`** — Standalone Python helpers for manual Tapo plug on/off testing (`turn_on.py`, `turn_off.py`, `local_tapo_test.py`, `klap_probe.py`).

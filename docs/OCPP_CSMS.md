@@ -181,7 +181,7 @@ No enum change; fully reversible. With the flag off the tables stay empty.
 - The message size check runs after uvicorn has buffered the frame (uvicorn's
   own `--ws-max-size` default is 16 MiB).
 
-## Enabling it (never on the production e2-micro as it stands)
+## Enabling it (never on the 1 GB production server as it stands)
 
 1. Set `OCPP_CSMS_ENABLED=1` for the backend.
 2. Add a reverse-proxy route that forwards WebSocket upgrades for `/ocpp/*`

@@ -10,8 +10,10 @@
     **outbound** TLS to this hostname, validating the broker cert (SANs carry
     the DNS name and the legacy VM IP) against the embedded AmpHive CA.
     Outbound-only traversal — works behind symmetric NAT/CGNAT with no
-    overlay, STUN, or port-forwards. The legacy IP `8.231.81.12:8883` remains
-    valid (retained IP SAN) for gateways on fw < 2.3.0 that still hard-code it.
+    overlay, STUN, or port-forwards. The address that fw < 2.3.0 hard-codes
+    (`8.231.81.12`) belonged to Google Cloud and was released, so such a gateway
+    cannot reach the broker any more and needs a USB flash. The broker cert
+    still carries that IP SAN; it is unused.
   - **`mqtt://100.87.241.70:1883` — overlay-only, legacy/transition (historical)**:
     reachable only over the WireGuard overlay, which was retired by the
     2026-07-10 direct-MQTT pivot; the on-device overlay client (`microlink`)
@@ -442,8 +444,8 @@ LWT/`offline` message is published by the *gateway* firmware.
 ## Firmware side (summary)
 
 The ESP32 connects **directly over TLS to the public broker**
-(`mqtts://mqtt.amphive.app:8883` as of fw 2.3.0, legacy `mqtts://8.231.81.12:8883`
-on fw 1.3.0–2.2.x, `AMPHIVE_DIRECT_MQTT=1`) as
+(`mqtts://mqtt.amphive.app:8883` as of fw 2.3.0; fw 1.3.0–2.2.x hard-code
+a released address, see above; `AMPHIVE_DIRECT_MQTT=1`) as
 soon as Wi-Fi is up — no overlay; esp-mqtt owns reconnection — validating the
 broker cert against the embedded self-signed CA (chain + DNS/IP SANs; dates
 unchecked, no clock needed). (The legacy `AMPHIVE_DIRECT_MQTT=0` build keeps

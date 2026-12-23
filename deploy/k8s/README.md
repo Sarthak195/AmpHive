@@ -6,10 +6,10 @@ frontend. This is **node 1** of a cluster that will later gain home-machine
 agent nodes; today it runs alongside the compose stack on the same VM, so ports
 are chosen not to clash with it.
 
-> Not the production deployment (yet). Prod is still Docker Compose on the GCP
-> VM via `deploy/scripts/deploy.ps1` — see [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
-> This set exists so k3s can be brought up and verified in parallel, then cut
-> over.
+> **Retired 2026-07-07, unmaintained reference.** Prod is Docker Compose on an
+> Oracle Cloud server, deployed with `deploy/scripts/deploy.ps1`, see
+> [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md). "This VM" below means the
+> Google server this set was written for, which no longer exists.
 
 ## What's here
 
@@ -134,7 +134,7 @@ at the top of `postgres.yaml`).
 the compose broker already binds host `8883` on this VM — a NodePort of 8883
 (outside the 30000-32767 range anyway) would clash. TLS terminates at mosquitto
 inside the pod. To move gateways onto k3s, repoint the relay upstream /
-firewall / any LB from `mqtts://8.231.81.12:8883` to `<node-ip>:30883`, and open
+firewall / any LB from the compose broker's `:8883` to `<node-ip>:30883`, and open
 tcp:30883 on the node's firewall.
 
 ## Adding home nodes later (node 1 → cluster)

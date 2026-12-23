@@ -210,7 +210,7 @@ public CPO API, never the DB.
 **Where it runs.** The broker is `mqtt.amphive.app:8883` (public, direct-MQTT,
 TLS + per-gateway credentials — see [MQTT_CONTRACT.md](MQTT_CONTRACT.md)), so
 the MQTT loop can run from anywhere with `--broker-host mqtt.amphive.app --tls`,
-or **inside the relay VM's compose network** as `--broker-host mqtt
+or **inside the server's compose network** as `--broker-host mqtt
 --broker-port 1883` (plaintext, internal-only). The API registration step
 (default `--api-base https://amphive.app`) works from anywhere.
 
@@ -238,7 +238,7 @@ was retired 2026-07-10 (see [SECURITY.md](SECURITY.md) §3).
 
 **On-demand deployment on the VM (kept STOPPED since 2026-10-20).**
 `deploy/docker/docker-compose.fakeplug.yml` runs the simulator as a container
-on `amphive-relay` (the free-tier consolidated VM, see
+on the production server (stack folder `~/amphive-relay`, see
 [DEPLOYMENT.md](DEPLOYMENT.md)): container `amphive-fake-plug`, driving gateway
 `fakeplug-gw-01` / plug 2. It reuses the `amphive_backend` image (which
 already has paho-mqtt), joins the relay stack's `amphive-relay_default`
