@@ -13,8 +13,8 @@
 # deploy/docker/). The production stack (deploy/relay/) has no such volume, so
 # there is nothing for this script to rotate there.
 #
-# Run this ON the host that runs the mosquitto container, as root or via sudo
-# — not on the dev box (CLAUDE.md
+# Run this ON the host that runs the mosquitto container, as root or via sudo,
+# not on the dev box (CLAUDE.md
 # non-negotiable: don't run the app stack locally). Idempotent: re-running
 # overwrites the same logrotate config with the same content and the final
 # `logrotate -d` invocation is a dry run, so this is always safe to re-run

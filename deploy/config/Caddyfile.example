@@ -1,4 +1,4 @@
-# AmpHive TLS reverse proxy (Caddy) — EXAMPLE ONLY.
+# AmpHive TLS reverse proxy (Caddy): EXAMPLE ONLY.
 #
 # The real Caddyfile is deploy/relay/Caddyfile. It is what the server runs, and
 # deploy/scripts/sync_server_files.sh copies it there. Do not copy this file to
