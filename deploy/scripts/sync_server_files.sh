@@ -166,7 +166,10 @@ if changed docker-compose.relay.yml || changed Caddyfile || changed fw-nginx/ngi
   if changed docker-compose.relay.yml; then
     echo "  $dc config -q"
     echo "  $dc up -d"
-    echo "    (first time: read deploy/docs/oracle_server.md, 'First switch to the repo files')"
+    echo "First time only. Before 'up -d', if fw-nginx was started by hand:"
+    echo "  sudo docker stop fw-nginx && sudo docker rename fw-nginx fw-nginx-manual"
+    echo "After 'up -d', give the new photo volume to the backend's user:"
+    echo "  sudo chown 10001:10001 \"\$(sudo docker volume inspect -f '{{.Mountpoint}}' amphive-relay_plug_photos)\""
   fi
   if changed Caddyfile; then
     echo "  $dc exec caddy caddy validate --config /etc/caddy/Caddyfile"

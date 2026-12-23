@@ -52,18 +52,6 @@ dc restart backend      # same container, same settings
 dc up -d backend        # after a change to .env or the compose file
 ```
 
-## First switch to the repo files (once)
-
-`fw-nginx` was first started by hand from `~/fw-nginx/nginx.conf`, and the repo's copy was
-rebuilt from notes: compare them (the sync script shows the difference). After `--apply`:
-
-```bash
-dc config -q && sudo docker stop fw-nginx && sudo docker rename fw-nginx fw-nginx-manual
-dc up -d
-sudo chown 10001:10001 "$(sudo docker volume inspect -f '{{.Mountpoint}}' amphive-relay_plug_photos)"
-# to go back: dc rm -sf fw-nginx && sudo docker rename fw-nginx-manual fw-nginx && sudo docker start fw-nginx
-```
-
 ## Rebuild from nothing
 
 Have ready: the newest dump, config and photo tarballs, and the firmware `.bin` files.
