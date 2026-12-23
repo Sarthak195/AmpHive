@@ -1,0 +1,44 @@
+# The production Caddyfile. Change it here, then copy it to the server with
+# deploy/scripts/sync_server_files.sh.
+#
+# amphive.app and cpo.amphive.app may sit behind the Cloudflare proxy (orange
+# cloud); mqtt and fw are DNS-only and reach this box directly.
+#
+# Client IP: the backend's per-IP rate limiters count a fixed 2 hops from the
+# right of X-Forwarded-For (Caddy + frontend-nginx, backend/services/rate_limit.py).
+# Behind Cloudflare the TCP peer is a Cloudflare edge, so Caddy trusts ONLY
+# Cloudflare's published ranges (https://www.cloudflare.com/ips/) to vouch for
+# the visitor via CF-Connecting-IP, and REPLACES X-Forwarded-For with that single
+# address. Any other peer (direct-to-IP, sslip, spoofed headers) is itself the
+# client and its CF-Connecting-IP is ignored. Net effect: nginx still receives a
+# one-entry XFF, so the backend's hop count stays 2.
+{
+	servers {
+		# No HTTP/3: UDP 443 is not published, so do not tell browsers to try it.
+		protocols h1 h2
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+amphive.app, cpo.amphive.app {
+	reverse_proxy frontend:80 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+# Reaches the site by the server's address, without the amphive.app DNS records.
+# The name changes with the address.
+130-210-102-12.sslip.io {
+	reverse_proxy frontend:80 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+# Firmware. Gateways download from fw-nginx on :8443, not from here; this site
+# is what gets and renews the certificate that fw-nginx uses.
+fw.amphive.app {
+	root * /srv/fw
+	file_server
+	log
+}
