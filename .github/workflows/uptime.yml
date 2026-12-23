@@ -26,7 +26,6 @@ jobs:
       - name: Check the site, firmware host, broker and certificates
         shell: bash
         run: |
-          # shellcheck disable=SC2329  # the check functions are called through check
           failed=0
           # check NAME COMMAND...: three tries 30 s apart, so one blip sends no mail.
           check() {
@@ -40,6 +39,7 @@ jobs:
             failed=1
           }
           # curl verifies the certificate by default.
+          # shellcheck disable=SC2329  # called through check
           status_2xx() {
             local code
             code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$@")
@@ -48,11 +48,13 @@ jobs:
           }
           # The broker's certificate comes from the project's own CA, the one the
           # gateways trust.
+          # shellcheck disable=SC2329  # called through check
           broker_tls() {
             timeout 20 openssl s_client -connect mqtt.amphive.app:8883 -servername mqtt.amphive.app \
               -CAfile "$CA_FILE" -no-CApath -no-CAstore \
               -verify_hostname mqtt.amphive.app -verify_return_error </dev/null >/dev/null
           }
+          # shellcheck disable=SC2329  # called through check
           valid_14_days() {
             timeout 20 openssl s_client -connect "$1" -servername "${1%:*}" </dev/null 2>/dev/null \
               | openssl x509 -noout -checkend $((14 * 86400))
