@@ -49,7 +49,8 @@ dc() { sudo docker compose -f docker-compose.relay.yml "$@"; }
 dc ps; free -h; df -h /; curl -s http://127.0.0.1:8000/api/status
 dc logs --tail 100 -f backend
 dc restart backend      # same container, same settings
-dc up -d backend        # after a change to .env or the compose file
+dc up -d backend        # after a change to .env or the compose file, then:
+dc exec frontend nginx -s reload    # or the site may answer 502 (it keeps the old backend address)
 ```
 
 ## Rebuild from nothing

@@ -166,6 +166,7 @@ if changed docker-compose.relay.yml || changed Caddyfile || changed fw-nginx/ngi
   if changed docker-compose.relay.yml; then
     echo "  $dc config -q"
     echo "  $dc up -d"
+    echo "  $dc exec frontend nginx -s reload    # it keeps the old address of a recreated backend"
     echo "First time only. Before 'up -d', if fw-nginx was started by hand:"
     echo "  sudo docker stop fw-nginx && sudo docker rename fw-nginx fw-nginx-manual"
     echo "After 'up -d', give the new photo volume to the backend's user:"

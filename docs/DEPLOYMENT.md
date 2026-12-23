@@ -126,7 +126,9 @@ rollback image from the code now running plus only the new migration files.
 ### Next deploy: the Oracle follow-up batch (built 2026-12-23, not deployed)
 
 Run it from the laptop that has `~/.ssh/oci_amphive`, the Oracle CLI and the kit
-folder, after the batch is merged to `main` and CI is green. No migration. The
+folder, after the batch is merged to `main` and CI is green. Do part 2 of
+[cloudflare_and_mail.md](../deploy/docs/cloudflare_and_mail.md) first (receiving support
+mail): the new privacy page says that address works. No migration. The
 backend restarts twice, about 20 seconds each. Do the steps in order: photos
 uploaded before step 4 would land inside the container and be lost.
 
@@ -143,8 +145,11 @@ SSHO=(-i ~/.ssh/oci_amphive -o IdentitiesOnly=yes -o UserKnownHostsFile=deploy/c
 bash deploy/scripts/setup_backup_bucket.sh
 tr -d '\r' < deploy/relay/ops.env.example | ssh "${SSHO[@]}" ubuntu@mqtt.amphive.app \
   'umask 077; [ -e amphive-relay/ops.env ] || cat > amphive-relay/ops.env'
-ssh -t "${SSHO[@]}" ubuntu@mqtt.amphive.app nano amphive-relay/ops.env   # paste the line, set ALERT_TO
+ssh -t "${SSHO[@]}" ubuntu@mqtt.amphive.app nano amphive-relay/ops.env
 ```
+
+In the editor, replace the empty `BACKUP_UPLOAD_URL=` line with the printed one and set
+`ALERT_TO` to an address you read.
 
 **2. Compare, change nothing yet.**
 
@@ -177,9 +182,11 @@ vol() { sudo docker volume inspect -f '{{.Mountpoint}}' "amphive-relay_$1"; }
 dc config -q
 sudo docker stop fw-nginx && sudo docker rename fw-nginx fw-nginx-manual
 dc up -d
+dc exec frontend nginx -s reload      # it keeps the old address of a recreated backend
 sudo chown 10001:10001 "$(vol plug_photos)" "$(vol firmware_images)"
 dc exec caddy caddy validate --config /etc/caddy/Caddyfile && dc exec caddy caddy reload --config /etc/caddy/Caddyfile
 dc ps; curl -sI https://fw.amphive.app:8443/amphive-gateway-2.10.0-direct.bin | head -1   # 200
+curl -s -o /dev/null --retry 8 --retry-delay 5 -w '%{http_code}\n' https://amphive.app/api/status   # 200
 ```
 
 If the firmware address does not answer 200, go back:
@@ -206,14 +213,17 @@ are safe at any time, the database does not change.
 and the laptop copy: steps 5 and 7 of [db_backup_restore.md](../deploy/docs/db_backup_restore.md).
 Run the **Uptime** workflow once from GitHub's Actions page.
 
+Once `backup_db.sh` has ended with 0, and by 2026-12-29 at the latest, delete the older dumps
+(the owner's yes first): the stop-gap ones in `~/backups` and the database dumps from the move
+in the home folder. Nothing removes them by itself, and the privacy page says copies on the
+server are kept for at most 30 days.
+
 **7. Check the features.** Upload a charger photo as a driver, approve it as host and open it.
 Upload the next firmware version in the admin console and update the gateway with it (2.10.0 is
 already registered, so it is refused).
 
-**8. Clean up after a few good days**, each only with the owner's yes: the container
-`fw-nginx-manual`, `~/fw-nginx`, the stop-gap dumps in `~/backups` and the database dumps from
-the move in the home folder. The privacy page says copies on the server are kept for at most 30
-days, and the ones from the move pass that on 2026-12-29.
+**8. Clean up after a few good days**, with the owner's yes: the container `fw-nginx-manual`
+and the folder `~/fw-nginx`.
 
 ### Backups and alerts
 

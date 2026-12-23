@@ -253,8 +253,7 @@ BFG + force-push) to purge the dead values entirely.
   git history.)
 - [Changed 2026-12-23] The `deploy.ps1` checks in the two items above belonged
   to the script that built on the Google server. The thin deploy does not read
-  or check the server's `.env`, so set strong values there by hand
-  (`deploy/relay/deploy-relay.sh` checks them at first-time bootstrap).
+  or check the server's `.env`, so set strong values there by hand.
 - [Added 2026-07-08] **JWT revocation.** Tokens were previously irrevocable
   until their 7-day expiry — a leaked token stayed valid. Every token now
   carries the user's `token_version` epoch (`tv` claim), re-checked per

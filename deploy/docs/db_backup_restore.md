@@ -68,7 +68,7 @@ Do these in order. All commands are Git Bash, from the repo root.
 
    ```sh
    cd ~/amphive-relay
-   nano ops.env        # ALERT_TO=... and the BACKUP_UPLOAD_URL line from step 1
+   nano ops.env        # set ALERT_TO, and replace the empty BACKUP_UPLOAD_URL= line with the one from step 1
    chmod 600 ops.env
    ```
 
@@ -90,17 +90,16 @@ Do these in order. All commands are Git Bash, from the repo root.
    MAX_AGE_HOURS=0 ./check_backup_fresh.sh      # mails ALERT_TO, exits 1
    ```
 
-6. **Cron.** `deploy/relay/crontab` has the lines (times in UTC):
+6. **Cron.** Install [the crontab](../relay/crontab) (backup at 21:00 UTC,
+   freshness check at 01:00, health check every 5 minutes), from the laptop:
 
-   ```
-   0 21 * * *    backup_db.sh
-   0 1 * * *     check_backup_fresh.sh
-   */5 * * * *   check_host_health.sh   (HEALTH_URL=http://127.0.0.1:8000/api/status)
-   17 3 * * 0    sudo docker exec fw-nginx nginx -s reload
+   ```sh
+   "${SSH[@]}" crontab -l            # look first: this file replaces every line
+   tr -d '\r' < deploy/relay/crontab | "${SSH[@]}" crontab -
    ```
 
-   Once `backup_db.sh` has succeeded, remove the stop-gap nightly dump from
-   `crontab -e` (it writes to `~/backups`).
+   That also ends the stop-gap nightly dump from the move, which wrote to
+   `~/backups`. `sync_server_files.sh --apply` installs the same file.
 
 7. **Laptop copy**, on the laptop with the SSH key:
 

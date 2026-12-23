@@ -156,6 +156,7 @@ domain stays. Older notices said it would end in January 2027.
    cd /home/ubuntu/amphive-relay
    sudo nano .env
    sudo docker compose -f docker-compose.relay.yml up -d --no-build backend
+   sudo docker compose -f docker-compose.relay.yml exec frontend nginx -s reload
    ```
 
 **Test.** On <https://amphive.app/forgot-password>, ask for a reset for an account
