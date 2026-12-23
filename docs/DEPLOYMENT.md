@@ -68,9 +68,8 @@ volume starts out owned by root and the backend is uid 10001, so `plug_photos`
 needs one `chown` after its first start (command in
 [oracle_server.md](../deploy/docs/oracle_server.md)).
 
-The repo compose file caps every container's stdout log (json-file driver) and
-gives `db` a `stop_grace_period` of 60 s so a stop does not kill Postgres in the
-middle of a checkpoint. Mosquitto logs to stdout.
+The compose file caps every container's stdout log (json-file driver). Mosquitto
+logs to stdout.
 
 ### Compose file differences
 
@@ -111,8 +110,8 @@ onto the images already running:
   [oracle_server.md](../deploy/docs/oracle_server.md).
 
 Production code is `61b7113` (alembic `0056_ocpp_charge_points`). The backend
-kit needs `BASE_REF=<commit the server runs>`: without it the kit plans against
-an old default base and refuses.
+kit needs the commit the server runs as its base. `deploy.ps1` reads it from the
+running image's label; when calling the kit directly, set `BASE_REF`.
 
 **Rollback.** `rollback_backend.sh <sha>` and `rollback_frontend.sh <sha>` in the
 kit folder (`--list` shows the tags). The move to Oracle copied only the running
@@ -123,6 +122,98 @@ server.
 startup and does not catch a failure, so an image built before a migration
 cannot boot on a database that has it. Before a migration deploy, build a
 rollback image from the code now running plus only the new migration files.
+
+### Next deploy: the Oracle follow-up batch (built 2026-12-23, not deployed)
+
+Run it from the laptop that has `~/.ssh/oci_amphive`, the Oracle CLI and the kit
+folder, after the batch is merged to `main` and CI is green. No migration. The
+backend restarts twice, about 20 seconds each. Do the steps in order: photos
+uploaded before step 4 would land inside the container and be lost.
+
+In Git Bash at the repo root, once per window:
+
+```bash
+SSHO=(-i ~/.ssh/oci_amphive -o IdentitiesOnly=yes -o UserKnownHostsFile=deploy/config/prod_known_hosts
+      -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
+```
+
+**1. Backup bucket and settings.** The script prints a `BACKUP_UPLOAD_URL=` line once.
+
+```bash
+bash deploy/scripts/setup_backup_bucket.sh
+tr -d '\r' < deploy/relay/ops.env.example | ssh "${SSHO[@]}" ubuntu@mqtt.amphive.app \
+  'umask 077; [ -e amphive-relay/ops.env ] || cat > amphive-relay/ops.env'
+ssh -t "${SSHO[@]}" ubuntu@mqtt.amphive.app nano amphive-relay/ops.env   # paste the line, set ALERT_TO
+```
+
+**2. Compare, change nothing yet.**
+
+```bash
+bash deploy/scripts/sync_server_files.sh
+```
+
+Expected differences: the compose file gains `name:`, `plug_photos` and `fw-nginx`; the
+Caddyfile gains `protocols h1 h2` and loses `mail.amphive.app`; the ops scripts and the
+crontab are new versions. If anything else differs, bring it into the repo first, because
+the server copy was never saved after the move. Check two things on the server:
+
+```bash
+cat ~/fw-nginx/nginx.conf; sudo docker inspect fw-nginx --format '{{json .Mounts}}'
+sudo ls "$(sudo docker volume inspect -f '{{.Mountpoint}}' amphive-relay_caddydata)/caddy/certificates/acme-v02.api.letsencrypt.org-directory/fw.amphive.app/"
+```
+
+`fw.amphive.app.crt` and `.key` must be there. If they are elsewhere, correct
+`deploy/relay/fw-nginx/nginx.conf` before going on.
+
+**3. Write the files:** `bash deploy/scripts/sync_server_files.sh --apply` (keeps dated copies,
+restarts nothing).
+
+**4. Switch the containers**, on the server:
+
+```bash
+cd ~/amphive-relay
+dc() { sudo docker compose -f docker-compose.relay.yml "$@"; }
+vol() { sudo docker volume inspect -f '{{.Mountpoint}}' "amphive-relay_$1"; }
+dc config -q
+sudo docker stop fw-nginx && sudo docker rename fw-nginx fw-nginx-manual
+dc up -d
+sudo chown 10001:10001 "$(vol plug_photos)" "$(vol firmware_images)"
+dc exec caddy caddy validate --config /etc/caddy/Caddyfile && dc exec caddy caddy reload --config /etc/caddy/Caddyfile
+dc ps; curl -sI https://fw.amphive.app:8443/amphive-gateway-2.10.0-direct.bin | head -1   # 200
+```
+
+If the firmware address does not answer 200, go back:
+`dc rm -sf fw-nginx && sudo docker rename fw-nginx-manual fw-nginx && sudo docker start fw-nginx`.
+
+**5. Code**, in PowerShell on the laptop:
+
+```powershell
+.\deploy\scripts\deploy.ps1 -DryRun
+```
+
+It must refuse only `frontend/package-lock.json` (build tools and browser packages, not part
+of the backend image). Then:
+
+```powershell
+$env:ALLOW_NON_BACKEND_LOCK = "1"
+.\deploy\scripts\deploy.ps1
+```
+
+Rollback: `rollback_backend.sh <sha>` and `rollback_frontend.sh <sha>` in the kit folder. Both
+are safe at any time, the database does not change.
+
+**6. Backups and alerts.** On the server `./backup_db.sh; echo $?` (want 0), then the mail test
+and the laptop copy: steps 5 and 7 of [db_backup_restore.md](../deploy/docs/db_backup_restore.md).
+Run the **Uptime** workflow once from GitHub's Actions page.
+
+**7. Check the features.** Upload a charger photo as a driver, approve it as host and open it.
+Upload the next firmware version in the admin console and update the gateway with it (2.10.0 is
+already registered, so it is refused).
+
+**8. Clean up after a few good days**, each only with the owner's yes: the container
+`fw-nginx-manual`, `~/fw-nginx`, the stop-gap dumps in `~/backups` and the database dumps from
+the move in the home folder. The privacy page says copies on the server are kept for at most 30
+days, and the ones from the move pass that on 2026-12-29.
 
 ### Backups and alerts
 
@@ -151,9 +242,8 @@ HTTP proxy, and the gateway cannot download firmware through Cloudflare.
 Cloudflare's published edge ranges instead of the old compose-private-network
 ranges, plus `client_ip_headers CF-Connecting-IP`, plus
 `header_up X-Forwarded-For {client_ip}` on every `reverse_proxy` block, see
-`deploy/config/Caddyfile.example` for the annotated reference and
-`deploy/relay/deploy-relay.sh` for the starter-Caddyfile generator. The live
-Caddyfile on the server keeps these blocks. Net effect: from a request that
+`deploy/relay/Caddyfile` (the live file) and `deploy/config/Caddyfile.example`
+(an annotated reference). Net effect: from a request that
 really came through Cloudflare, Caddy trusts `CF-Connecting-IP` only from
 those ranges and collapses the upstream X-Forwarded-For to that single
 vouched address (a spoofed XFF from the visitor is discarded); from a direct
@@ -288,8 +378,8 @@ server over SSH; each file's header says how to run it.
 | `scripts/logs-remote-backend.bat` | Follow the backend log. |
 | `scripts/start-remote-servers.bat` | `docker compose up -d` on the server (no build). |
 | `scripts/restart-remote-servers.bat` | `docker compose restart`. |
-| `scripts/stop-remote-servers.bat` | `docker compose down`: takes the whole service down and disconnects every gateway. Ask first. |
-| `scripts/start-vm.bat`, `scripts/stop-vm.bat` | Were written for Google Cloud. There is no Oracle CLI on this box: start or stop the server in the Oracle Cloud console, and see each file's header. |
+| `scripts/stop-remote-servers.bat` | `docker compose stop`: takes the whole service down and disconnects every gateway, but keeps the containers. Ask first. |
+| `scripts/start-vm.bat`, `scripts/stop-vm.bat` | Only say that the server is started and stopped in the Oracle Cloud console, and exit with an error. |
 | `scripts/setup_duckdns.sh` | **Retired 2026-07-20**, DuckDNS updater superseded by `amphive.app` (it committed a token, see [SECURITY.md](SECURITY.md)). |
 | `deploy/scripts/deploy.ps1` | Deploy code through the thin kit (above). |
 | `deploy/scripts/vm_target.ps1` | Server address and SSH options shared by the PowerShell scripts. |
