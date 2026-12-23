@@ -199,6 +199,27 @@ def test_plain_formatter_includes_correlation_id_level_and_message():
     assert "INFO" in line
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["\n", "\r", "\r\n", "\x0b", "\x85", "\u2028", "\x1b[2K", "\ud800"],
+    ids=["lf", "cr", "crlf", "vt", "nel", "line-sep", "ansi", "surrogate"],
+)
+def test_plain_formatter_never_lets_a_value_start_a_new_record(value):
+    def _run():
+        set_correlation_id(f"req{value}FORGED")
+        record = _make_record(msg="name=%s")
+        record.args = (f"a{value}FORGED",)
+        CorrelationIdFilter().filter(record)
+        return PlainFormatter().format(record)
+
+    out = contextvars.Context().run(_run)
+
+    out.encode("utf-8")  # a lone surrogate would make the handler drop the record
+    assert not any(line.startswith("FORGED") for line in out.splitlines())
+    assert "\r" not in out and "\x1b" not in out
+    assert out.count("FORGED") == 2
+
+
 # ============================================================================
 # PII redaction of exception text
 # ============================================================================

@@ -99,6 +99,12 @@ def mask_email(address: str) -> str:
     return f"{masked_local}@{domain}"
 
 
+# Characters that let a logged value break or rewrite a plain-format line:
+# control characters other than tab and newline, the Unicode line separators,
+# and lone surrogates (they fail to encode, so the record would be dropped).
+_UNSAFE_PLAIN_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
 def _mask_emails_in(text: str) -> str:
     return _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), text)
 
@@ -191,13 +197,22 @@ class JsonFormatter(logging.Formatter):
 
 
 class PlainFormatter(logging.Formatter):
-    """Human-readable single-line format for local dev (LOG_FORMAT=plain)."""
+    """Human-readable format for local dev (LOG_FORMAT=plain).
+
+    A record starts at column 0; its further lines (a traceback, a multi-line
+    message) are indented, so a logged value cannot pose as a new record.
+    Other control characters are printed as escapes.
+    """
 
     def __init__(self):
         super().__init__(
             fmt="%(asctime)s %(levelname)-8s %(name)s [%(correlation_id)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = _UNSAFE_PLAIN_RE.sub(lambda m: ascii(m.group())[1:-1], super().format(record))
+        return text.replace("\n", "\n    ")
 
 
 def configure_logging() -> None:
