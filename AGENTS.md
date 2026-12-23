@@ -27,23 +27,25 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Frontend (React 19 + Vite, driver + CPO portal) | `frontend/` | [ARCHITECTURE](docs/ARCHITECTURE.md#4-frontend) |
 | Firmware (ESP-IDF, ESP32-C3) | `firmware/` | [FIRMWARE](docs/FIRMWARE.md) |
 | Deploy (compose, K8s, configs, runbooks) | `deploy/` | [DEPLOYMENT](docs/DEPLOYMENT.md) |
-| Ops helper scripts (VM start/stop, remote logs) | `scripts/` | [DEPLOYMENT](docs/DEPLOYMENT.md#helper-scripts-scripts) |
+| Ops helper scripts (server logs, restart) | `scripts/` | [DEPLOYMENT](docs/DEPLOYMENT.md#helper-scripts-scripts) |
 | Standalone Tapo bench scripts (manual on/off, KLAP probe) + the gateway flasher EXE (`tools/flasher/`) | `tools/` | [DEPLOYMENT](docs/DEPLOYMENT.md) · [FIRMWARE](docs/FIRMWARE.md) |
 | Import graphs / high-impact files | — | [DEPENDENCIES](docs/DEPENDENCIES.md) |
 
 ## Hard rules
 
 1. **Don't run the app stack or a database on this Windows box.** It's a dev
-   workstation — no local `docker compose up` of the full stack, no local
+   workstation: no local `docker compose up` of the full stack, no local
    Postgres, no DB migrations or seeds against a local database. *Operating the
-   GCP VM from this box is allowed* (updated 2026-07-05): `deploy/scripts/deploy.ps1`,
-   `gcloud compute ssh amphive-vm-in`, and secret-rotation commands act on the
-   VM/providers, not the local machine, and are fine. **Confirm before any
-   destructive or irreversible action** — DB wipe/migration on the live VM,
-   `git push --force`, or deleting a firewall rule.
-2. **Deploy via the script.** Backend/frontend changes ship through
-   `deploy/scripts/deploy.ps1`, which uploads code and rebuilds containers on the
-   VM. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+   production server from this box is allowed*: an Oracle Cloud VM, reached as
+   `ubuntu@mqtt.amphive.app` with `~/.ssh/oci_amphive`, host keys pinned in
+   `deploy/config/prod_known_hosts` (a machine without that key cannot reach
+   it). Details: [deploy/docs/oracle_server.md](deploy/docs/oracle_server.md).
+   **Confirm before any destructive or irreversible action**: DB wipe/migration
+   on the live server, `git push --force`, or deleting a firewall rule.
+2. **Deploy via the script, never build images on the server** (1 GB RAM; a
+   build there once took the site down). `deploy/scripts/deploy.ps1` layers the
+   changed files onto the running images. See
+   [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 3. **Secrets.** Do not commit new secrets; several already-committed ones need
    rotation — see [docs/SECURITY.md](docs/SECURITY.md). App `.env` files are
    gitignored.
