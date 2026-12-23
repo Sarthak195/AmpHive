@@ -655,54 +655,41 @@ artifact (68 bytes smaller) and must never be shipped.
 
 ### Publishing an OTA image
 
-**Primary path — admin-portal upload (feat/admin-dashboard, 2026-08-04;
-publishes to GCS since 2026-08-11, PR #115).** The whole publish flow is
-UI-based: build + sign locally, then drag the signed
-`build/amphive-gateway.bin` into **Admin → Firmware Releases** (upload widget →
-`POST /api/admin/firmware-releases/upload`, raw `application/octet-stream`,
-≤4 MiB). The backend validates the ESP image header (magic `0xE9` +
-`esp_app_desc` magic `0xABCD5432`), reads the **version and project name out
-of the binary itself** (`project_name` must be `amphive-gateway` — no typo'd
-version strings), **publishes the bytes to the public-read GCS bucket
-`gs://amphive-fw-2`** (keyless, the VM's own compute service-account identity
-via ADC, no key file; `backend/services/firmware_publish.py`; a failed bucket
-write is a 502 and nothing is registered), and **auto-registers** the
-`FirmwareRelease` pointing at
-`https://storage.googleapis.com/amphive-fw-2/amphive-gateway-<version>.bin` , 
-the same valid public-CA TLS host every historically-successful OTA fetched
-from. Then push from the version picker on any gateway page (CPO portal, or
-the cross-tenant admin picker — `POST /api/admin/gateways/{gateway_id}/ota`).
-Re-uploading a version that exists but is **deactivated** re-publishes the
-bytes, overwrites `url`/`notes`, and reactivates the release
-(`POST /api/admin/firmware-releases/{id}/reactivate` also exists as the
-direct inverse of `deactivate`). **One-time IAM prerequisite:** the VM's
-compute service account needs `roles/storage.objectCreator` on
-`gs://amphive-fw-2`, the exact `gcloud` command is in
-[deploy/docs/ota_image_publishing.md](../deploy/docs/ota_image_publishing.md).
+**Download address: port 8443 only.** A gateway can fetch an image only from
+`https://fw.amphive.app:8443/<file>`. Cause: the gateway's TLS code fails on
+large TLS records. The `fw-nginx` container serves the image folder with
+`ssl_buffer_size 2k`, which keeps the records small. Caddy on port 443,
+Cloudflare and Oracle Object Storage all fail on the device, although a browser
+downloads the same file fine. Do not register any other address for a release.
 
-**Fallback / manual path — publish to the bucket yourself.** The same
-**public-read GCS bucket `gs://amphive-fw-2`**
-(`https://storage.googleapis.com/amphive-fw-2/...`) can be filled by hand when
-the UI path is unavailable. Upload + trigger:
+**Primary path: admin-portal upload.** Build and sign locally, then drag the
+signed `build/amphive-gateway.bin` into **Admin → Firmware Releases** (upload
+widget → `POST /api/admin/firmware-releases/upload`, raw
+`application/octet-stream`, ≤4 MiB). The backend validates the ESP image header
+(magic `0xE9` + `esp_app_desc` magic `0xABCD5432`), reads the **version and
+project name out of the binary itself** (`project_name` must be
+`amphive-gateway`, so no typo'd version strings), **writes the file into
+`FIRMWARE_IMAGE_DIR`** on the server's disk (the `firmware_images` volume;
+`backend/services/firmware_publish.py`; a failed write is a 500 and nothing is
+registered), and **auto-registers** the `FirmwareRelease` pointing at
+`https://fw.amphive.app:8443/amphive-gateway-<version>.bin`
+(`FIRMWARE_PUBLIC_BASE_URL`). Then push from the version picker on any gateway
+page (CPO portal, or the cross-tenant admin picker,
+`POST /api/admin/gateways/{gateway_id}/ota`). Re-uploading a version that exists
+but is **deactivated** overwrites the file and `url`/`notes`, and reactivates the
+release (`POST /api/admin/firmware-releases/{id}/reactivate` also exists as the
+direct inverse of `deactivate`).
 
-```bash
-gcloud storage cp firmware/build/amphive-gateway.bin \
-    gs://amphive-fw-2/amphive-gateway-<version>.bin
-# then POST /api/admin/firmware-releases {version, url} to register it —
-# see below — and trigger from the CPO portal's version picker
-```
+**Fallback: copy the file to the server yourself**, then register its URL with
+`POST /api/admin/firmware-releases {version, url}`. Commands:
+[deploy/docs/ota_image_publishing.md](../deploy/docs/ota_image_publishing.md)
+(`deploy/scripts/publish_firmware.ps1` is the helper script for this path, see
+its header).
 
-or run `deploy/scripts/publish_firmware.ps1`, which reads the version from
-`firmware/CMakeLists.txt`, uploads, and prints the registration + trigger
-calls. Full runbook (including the one-time bucket setup that was run
-2026-07-10):
-[deploy/docs/ota_image_publishing.md](../deploy/docs/ota_image_publishing.md).
-Release rows store full URLs, so hosting schemes coexist — any
-`/api/firmware/images/...` URL registered by the pre-PR-#115 self-hosted
-upload keeps resolving (`GET /api/firmware/images/{filename}`,
-`routers/firmware_images.py`, kept as legacy back-compat; unauthenticated by
-design — the ECDSA app signature, §6, is the trust anchor, exactly as on the
-world-readable bucket).
+Release rows store full URLs, so an older `/api/firmware/images/...` URL keeps
+resolving (`GET /api/firmware/images/{filename}`, `routers/firmware_images.py`,
+the same folder; unauthenticated by design, the ECDSA app signature, §6, is the
+trust anchor).
 
 **Version registry + picker (feat/ota-version-picker, 2026-08-02).** Updating
 a gateway used to mean hand-pasting this URL into the CPO portal. Now an
@@ -749,7 +736,7 @@ http only because the *old* running image predated the cert bundle.
 
 **OTA hardening — signed + https-only (2026-07-10, fw ≥ 1.4.0, rolled
 out).** Both follow-ups from the direct-MQTT pivot are implemented:
-images are hosted on the public HTTPS bucket `gs://amphive-fw-2` (see §7), and
+images are served over public HTTPS on port 8443 (see §7), and
 every update must carry a valid **ECDSA app signature** (§6) — a
 valid-but-malicious image from a MITM'd or compromised host is now rejected
 by the device itself. Plain `http://` is refused in the firmware

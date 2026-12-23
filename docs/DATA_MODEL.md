@@ -374,7 +374,7 @@ full column list of each:
 - **`firmware_releases`** (`0036_firmware_releases.py`, feat/ota-version-
   picker) — an admin-registered firmware release catalog (`FirmwareRelease`:
   `version` UNIQUE, `url` the already-published `https://` image location —
-  `gs://amphive-fw-2` or the backend's own image host, see
+  normally `https://fw.amphive.app:8443/<file>`, see
   [FIRMWARE.md](FIRMWARE.md) §7 — `notes`,
   `is_active` soft-deactivate flag). Not tenant-scoped: one firmware fleet.
   Replaces hand-pasting a firmware URL with a version dropdown on the CPO
@@ -386,12 +386,18 @@ full column list of each:
   /api/cpo/firmware-releases` (active only). The table itself still stores
   only URLs, never binary blobs — since feat/admin-dashboard (2026-08-04)
   `POST /api/admin/firmware-releases/upload` accepts the `.bin` itself and
-  auto-registers a row; since 2026-08-11 (PR #115) that upload **publishes
-  the bytes to `gs://amphive-fw-2`** and registers the bucket URL (the
-  2026-08-04 backend-volume host `GET /api/firmware/images/{filename}` is
-  kept only as legacy back-compat for URLs registered before the switch).
+  auto-registers a row: the upload writes the file into `FIRMWARE_IMAGE_DIR`
+  on the server's disk and registers
+  `<FIRMWARE_PUBLIC_BASE_URL>/<file>` (`GET /api/firmware/images/{filename}`
+  serves the same folder).
   Re-uploading/re-registering a **deactivated** version overwrites
   `url`/`notes` and reactivates the row; an active duplicate stays a 400.
+- **`plug_photos`** (`0040_plug_photos.py`): driver-submitted charger photos,
+  held for approval (`pending`, `approved`, `rejected`). `object_name` is the
+  file's name inside the private folder `PLUG_PHOTO_DIR`
+  (`plug-<plug_id>/<uuid>.<ext>`); `url` is `local:<object_name>`, deliberately
+  not a web address and never sent to clients, which only get
+  `/api/plugs/{id}/photos/{photo_id}/image`.
 - **`api_tokens`** (`0046_api_tokens.py`, F7, 2026-11-17-w2, deployed 2026-11-19) - a
   personal read-only API token. Columns: `id` SERIAL PK; `user_id` INT NOT
   NULL FK users ON DELETE CASCADE (`ix_api_tokens_user_id`); `name`
