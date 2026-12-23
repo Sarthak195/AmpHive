@@ -1,69 +1,83 @@
 #!/usr/bin/env bash
 # =============================================================================
-# AmpHive nightly backup — logical DB dump + ops-config tarball -> GCS.
+# AmpHive nightly backup: database dump, config archive and photo archive,
+# uploaded to the Oracle Object Storage bucket amphive-db-backups.
 #
-# Runs on the prod VM `amphive-relay`, installed at ~/amphive-relay/backup_db.sh
-# BY HAND (deploy.ps1 does not ship it; strip CRLF when copying it over).
+# Runs on the prod server, from the folder it is installed in (the stack
+# folder, /home/ubuntu/amphive-relay). Settings come from ops.env beside it
+# (see deploy/relay/ops.env.example).
 # Cron: 0 21 * * * (21:00 UTC = 02:30 IST) in the NORMAL user's crontab; the
 # script calls sudo itself where it needs root. NEVER run it with sudo (see
 # the guard below). Setup, restore, the restore test and the 2026-10-20
 # incident: deploy/docs/db_backup_restore.md.
-# (Pre-2026-08-02 this targeted the deleted amphive-vm-in box; the cron did NOT
-# survive the 2026-07-27 consolidation and was reinstated 2026-08-02.)
 #
-# LIVE COPY DRIFT: the copy on the VM also tars the mail store
-# (/var/mail/vhosts, deploy/docs/mail_server.md gap 6) and /etc/dovecot/users,
-# which this repo copy does not. Merge changes INTO the live copy (or pull it
-# into the repo first); never overwrite it with this file.
-#
-# Exit codes: 0 ok | 1 no DB container / pg_dump failed | 2 upload failed
-# (local copy kept) | 3 refused by the guard below (nothing done) | 4 backup
-# uploaded, but the LAST_SUCCESS marker could not be updated.
+# Exit codes: 0 ok | 1 no DB container / pg_dump failed | 2 upload failed, no
+# upload link set, or the config or photo archive is missing (local copies
+# kept) | 3 refused by the guard below (nothing done) | 4 backup uploaded, but
+# the LAST_SUCCESS marker could not be updated.
 #
 # Design:
 #   - pg_dump -Fc (custom format): compressed, supports selective pg_restore.
-#   - Config tarball: .env, Caddyfile, compose file, and config/ (mosquitto
-#     passwd/ACL — the per-gateway password hashes exist ONLY on this VM — and
-#     broker TLS certs). Contains secrets — the bucket is private (PAP
-#     enforced, uniform ACL).
-#   - Local copies always kept (last 3 sets) in ~/amphive-relay/backups, so
-#     backups exist even if the GCS upload path is down; bucket retention is a
-#     GCS lifecycle rule, not this script's job.
-#   - Upload uses the VM's built-in identity (storage-rw scope + bucket IAM;
-#     bucket denies deletes from the VM by design). Upload failure exits 2 but
-#     keeps the dump.
+#   - Config archive: .env, ops.env, Caddyfile, compose file, fw-nginx/ and
+#     config/ (mosquitto passwd/ACL: the per-gateway password hashes exist ONLY
+#     on the server; and broker TLS certs). Contains secrets: the bucket is
+#     private.
+#   - Photo archive: charger photos, read through the backend container. No
+#     photos yet is fine.
+#   - Local copies: the newest 7 of each in ./backups, so backups exist even if
+#     the upload path is down. Bucket retention is a lifecycle rule, not this
+#     script's job (deploy/scripts/setup_backup_bucket.sh).
+#   - Upload is a plain PUT to a write-only link (BACKUP_UPLOAD_URL), which
+#     cannot read or delete. Whoever has the link can fill the bucket, so it is
+#     never printed or logged, and it reaches curl on stdin, not as an argument.
 # =============================================================================
 set -uo pipefail
+umask 077   # the archives hold secrets
 
-BASE="${BASE:-/home/Sarthak/amphive-relay}"   # env override is for test_backup_alerts.sh
-# The original gs://amphive-db-backups went away with the old GCP project in
-# the 2026-09-04 account move; the live script uploads to the -2 bucket.
-DEST=gs://amphive-db-backups-2
-LOCAL="$BASE/backups"
-LOG="$BASE/backup.log"
+DIR="$(cd "$(dirname "$0")" && pwd)"
+LOCAL="$DIR/backups"
+LOG="$DIR/backup.log"
 TS=$(date -u +%Y%m%d-%H%M%S)
+MONTH="${TS:0:4}/${TS:4:2}"
 
-# Failure alert (2026-11-15): any non-zero exit mails the operator through the
-# host Postfix, naming the step that was running plus the tail of the log, so a
-# broken backup no longer waits for someone to look. SENDMAIL is overridable
-# for tests. A mail failure never changes the exit code. check_backup_fresh.sh
-# (daily cron) is the second net for "the cron itself did not run".
+# env_value FILE KEY: the last KEY= line, without CR or surrounding quotes.
+# The file is read, never sourced.
+env_value() {
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1 | tr -d '\r' \
+        | sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+UPLOAD_URL=$(env_value "$DIR/ops.env" BACKUP_UPLOAD_URL)
+
+# Failure alert (2026-11-15): any non-zero exit mails the operator, naming the
+# step that was running plus the tail of the log, so a broken backup no longer
+# waits for someone to look. SENDMAIL is overridable for tests; without a host
+# sendmail it is send_alert_mail.sh beside this script. A mail failure never
+# changes the exit code. check_backup_fresh.sh (daily cron) is the second net
+# for "the cron itself did not run".
+ALERT_TO="${ALERT_TO:-$(env_value "$DIR/ops.env" ALERT_TO)}"
+ALERT_TO="${ALERT_TO:-$(env_value "$DIR/.env" OPERATOR_ALERT_EMAIL)}"
 ALERT_TO="${ALERT_TO:-support@amphive.app}"
-SENDMAIL="${SENDMAIL:-/usr/sbin/sendmail}"
+if [ -z "${SENDMAIL:-}" ]; then
+    SENDMAIL=/usr/sbin/sendmail
+    [ -x "$SENDMAIL" ] || SENDMAIL="$DIR/send_alert_mail.sh"
+fi
 STEP="startup guard"
 alert_on_exit() {
-    local rc=$?
+    local rc=$? err
     [ "$rc" -eq 0 ] && return 0
-    {
+    err=$({
         echo "To: $ALERT_TO"
         echo "Subject: [AmpHive] BACKUP FAILED (exit $rc) at step: $STEP"
         echo
         echo "backup_db.sh on $(hostname) exited $rc during step: $STEP"
-        echo "Exit codes: 1 no DB container/pg_dump | 2 upload failed | 3 guard | 4 marker not updated"
+        echo "Exit codes: 1 no DB container/pg_dump | 2 upload failed, no upload link or an archive missing | 3 guard | 4 marker not updated"
         echo
         echo "Last lines of $LOG:"
         tail -n 20 "$LOG" 2>/dev/null || echo "(log unreadable)"
-    } | "$SENDMAIL" -t >/dev/null 2>&1 || true
+    } | "$SENDMAIL" -t 2>&1 >/dev/null) && return 0
+    echo "backup_db.sh: WARN: the alert mail was not sent: $err" >&2
+    logger -t amphive-backup -p user.err "WARN: the alert mail was not sent: $err" 2>/dev/null || true
+    { echo "[$(date -u '+%F %T')] WARN: the alert mail was not sent: $err" >> "$LOG"; } 2>/dev/null || true
 }
 trap alert_on_exit EXIT
 
@@ -89,7 +103,7 @@ mkdir -p "$LOCAL" 2>/dev/null
 
 log() { echo "[$(date -u '+%F %T')] $*" >> "$LOG"; }
 
-# NOT fatal: LAST_SUCCESS is only a freshness marker, and step 5 replaces it
+# NOT fatal: LAST_SUCCESS is only a freshness marker, and step 6 replaces it
 # by rename, which needs only the directory (checked above). So a marker left
 # root-owned by a sudo run is repaired by the next good run instead of
 # costing a backup.
@@ -98,31 +112,38 @@ if [ -e "$LOCAL/LAST_SUCCESS" ] && [ ! -w "$LOCAL/LAST_SUCCESS" ]; then
     log "WARN: LAST_SUCCESS not writable by $ME (root-owned?); a good run replaces it"
 fi
 
+# find_container SERVICE NAME...: the running container of a compose service.
+# The name is RESOLVED, not hardcoded: the server runs compose-default names
+# (amphive-relay-db-1) while the repo compose file sets `container_name:
+# amphive-db`, and a wrong literal would fail EVERY NIGHT. Match on the compose
+# service label, which is stable under both, and fall back to the given names.
+find_container() {
+    local found candidate
+    found=$(sudo docker ps --filter "label=com.docker.compose.service=$1" \
+                           --format '{{.Names}}' | head -1)
+    shift
+    if [ -z "$found" ]; then
+        for candidate in "$@"; do
+            if grep -qx "$candidate" <<< "$(sudo docker ps --format '{{.Names}}')"; then
+                found="$candidate"; break
+            fi
+        done
+    fi
+    echo "$found"
+}
+
 # 1) Logical dump out of the running container.
 STEP="1 find DB container / pg_dump"
-#
-# The container name is RESOLVED, not hardcoded. It used to be a literal
-# `amphive-relay-db-1` — the compose-project-default name, which is what the
-# VM actually runs. But the repo's deploy/relay/docker-compose.relay.yml sets
-# `container_name: amphive-db`, so a stack rebuilt from the repo file would
-# name it differently and this backup would fail EVERY NIGHT while only
-# writing to a log nobody reads. Match on the compose service label instead,
-# which is stable under both naming schemes, and fall back to either literal.
-DB_CONTAINER=$(sudo docker ps --filter "label=com.docker.compose.service=db" \
-                              --format '{{.Names}}' | head -1)
-if [ -z "$DB_CONTAINER" ]; then
-    for candidate in amphive-relay-db-1 amphive-db; do
-        if sudo docker ps --format '{{.Names}}' | grep -qx "$candidate"; then
-            DB_CONTAINER="$candidate"; break
-        fi
-    done
-fi
+DB_CONTAINER=$(find_container db amphive-relay-db-1 amphive-db)
 if [ -z "$DB_CONTAINER" ]; then
     log "ERROR: no running Postgres container found (looked for the compose 'db' service, amphive-relay-db-1, amphive-db) - NO BACKUP TAKEN"
     exit 1
 fi
 log "using db container: $DB_CONTAINER"
 
+# The redirects below are deliberately this user's, not root's: the archives must
+# stay ours to upload and prune.
+# shellcheck disable=SC2024
 if sudo docker exec "$DB_CONTAINER" pg_dump -U postgres -Fc amphive > "$LOCAL/amphive-$TS.dump" 2>>"$LOG"; then
     log "pg_dump OK: amphive-$TS.dump ($(du -h "$LOCAL/amphive-$TS.dump" | cut -f1))"
 else
@@ -131,36 +152,88 @@ else
     exit 1
 fi
 
-# 2) Ops-config tarball (config/ holds root/1883-owned mosquitto files).
-STEP="2 config tarball"
-if sudo tar -czf "$LOCAL/config-$TS.tar.gz" -C "$BASE" .env Caddyfile docker-compose.relay.yml config 2>>"$LOG"; then
-    sudo chown "$(id -u):$(id -g)" "$LOCAL/config-$TS.tar.gz"
-    log "config tarball OK"
+# A missing archive does not stop the run: what exists still uploads, and the
+# run ends with exit 2 so the alert goes out.
+INCOMPLETE=0
+
+# 2) Config archive (config/ holds root/1883-owned mosquitto files).
+STEP="2 config archive"
+if sudo tar -czf "$LOCAL/config-$TS.tar.gz" -C "$DIR" \
+        .env ops.env Caddyfile docker-compose.relay.yml fw-nginx config 2>>"$LOG"; then
+    log "config archive OK"
 else
-    log "WARN: config tarball failed (continuing — DB dump still uploads)"
+    log "ERROR: config archive is incomplete (tar messages above)"
+    INCOMPLETE=1
+fi
+sudo chown "$(id -u):$(id -g)" "$LOCAL/config-$TS.tar.gz" 2>>"$LOG"
+
+# 3) Charger photos, read through the backend container. A missing or empty
+# folder means there is nothing to back up.
+STEP="3 photo archive"
+PHOTOS=/app/data/plug-photos
+BACKEND=$(find_container backend amphive-relay-backend-1 amphive-backend)
+# shellcheck disable=SC2024
+if [ -z "$BACKEND" ]; then
+    log "ERROR: no running backend container - photos NOT backed up"
+    INCOMPLETE=1
+elif ! NAMES=$(sudo docker exec "$BACKEND" sh -c "[ ! -d $PHOTOS ] || ls -A $PHOTOS" 2>>"$LOG"); then
+    log "ERROR: cannot list $PHOTOS in $BACKEND - photos NOT backed up"
+    INCOMPLETE=1
+elif [ -z "$NAMES" ]; then
+    log "no charger photos to back up"
+elif sudo docker exec "$BACKEND" tar -czf - -C "$PHOTOS" . > "$LOCAL/plug-photos-$TS.tar.gz" 2>>"$LOG"; then
+    log "photo archive OK"
+else
+    log "ERROR: photo archive failed"
+    rm -f "$LOCAL/plug-photos-$TS.tar.gz"
+    INCOMPLETE=1
 fi
 
-# 3) Upload both, organized by year/month.
-STEP="3 upload to $DEST"
+# 4) Upload, organized by year/month.
+STEP="4 upload"
+# upload FILE: PUT it to <link>YYYY/MM/<name>, three tries. The link goes to
+# curl on stdin (-K -), so ps never shows it. curl's own messages are dropped so
+# that it cannot reach the log either; the exit code and HTTP status say why.
+upload() {
+    local name attempt code rc
+    name=$(basename "$1")
+    for attempt in 1 2 3; do
+        code=$(printf 'url = "%s"\n' "$UPLOAD_URL$MONTH/$name" \
+               | curl -s -f -K - -T "$1" -o /dev/null -w '%{http_code}' \
+                      --connect-timeout 20 --max-time 900 2>/dev/null)
+        rc=$?
+        [ "$rc" -eq 0 ] && [[ $code == 2* ]] && return 0
+        log "upload attempt $attempt of 3 for $name failed (curl exit $rc, HTTP $code)"
+        [ "$attempt" -eq 3 ] || sleep 30
+    done
+    return 1
+}
 UPLOAD_OK=1
-for f in "$LOCAL/amphive-$TS.dump" "$LOCAL/config-$TS.tar.gz"; do
-    [ -f "$f" ] || continue
-    if gsutil -q cp "$f" "$DEST/$(date -u +%Y/%m)/" 2>>"$LOG"; then
-        log "uploaded $(basename "$f")"
-    else
-        log "ERROR: upload failed for $(basename "$f") (local copy kept)"
-        UPLOAD_OK=0
-    fi
+if [ -z "$UPLOAD_URL" ]; then
+    log "ERROR: BACKUP_UPLOAD_URL is not set in $DIR/ops.env - nothing uploaded (local copies kept)"
+    UPLOAD_OK=0
+else
+    for f in "$LOCAL/amphive-$TS.dump" "$LOCAL/config-$TS.tar.gz" "$LOCAL/plug-photos-$TS.tar.gz"; do
+        [ -f "$f" ] || continue
+        if upload "$f"; then
+            log "uploaded $(basename "$f")"
+        else
+            log "ERROR: upload failed for $(basename "$f") (local copy kept)"
+            UPLOAD_OK=0
+        fi
+    done
+fi
+
+# 5) Local retention: keep the newest 7 of each.
+for pattern in 'amphive-*.dump' 'config-*.tar.gz' 'plug-photos-*.tar.gz'; do
+    # shellcheck disable=SC2012,SC2086  # our own file names; the glob must expand
+    ls -1t "$LOCAL"/$pattern 2>/dev/null | tail -n +8 | xargs -r rm -f
 done
 
-# 4) Local retention: keep the newest 3 of each.
-ls -1t "$LOCAL"/amphive-*.dump 2>/dev/null | tail -n +4 | xargs -r rm -f
-ls -1t "$LOCAL"/config-*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
-
-if [ "$UPLOAD_OK" = 1 ]; then
+if [ "$UPLOAD_OK" = 1 ] && [ "$INCOMPLETE" = 0 ]; then
     log "backup complete"
-    STEP="5 update LAST_SUCCESS marker"
-    # 5) Freshness marker. The cron only writes to backup.log, so a silently
+    STEP="6 update LAST_SUCCESS marker"
+    # 6) Freshness marker. The cron only writes to backup.log, so a silently
     # failing backup is invisible until the day someone needs a restore. This
     # file's MTIME is the last KNOWN-GOOD upload, so a stale backup is one
     # `ls -l` away instead of a log archaeology exercise:
@@ -176,6 +249,6 @@ if [ "$UPLOAD_OK" = 1 ]; then
         exit 4
     fi
 else
-    log "backup complete WITH UPLOAD ERRORS"
+    log "backup complete WITH ERRORS"
     exit 2
 fi
