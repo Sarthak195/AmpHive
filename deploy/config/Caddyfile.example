@@ -1,28 +1,19 @@
-# AmpHive TLS reverse proxy (Caddy) — REFERENCE ONLY.
+# AmpHive TLS reverse proxy (Caddy) — EXAMPLE ONLY.
 #
-# You normally never copy this file anywhere. deploy/scripts/deploy.ps1 does
-# NOT generate or touch the Caddyfile, that was true of an earlier two-VM-era
-# architecture, but the 2026-08-02 relay rewrite deliberately dropped it (see
-# docs/DEPLOYMENT.md's "Deploy script" section: the Caddyfile is one of the
-# things deploy.ps1 explicitly does NOT ship). The only generator today is
-# deploy/relay/deploy-relay.sh, which writes a starter Caddyfile from
-# CADDY_DOMAIN / CADDY_CPO_DOMAIN / ACME_EMAIL in .env on a fresh relay's
-# FIRST deploy only; after that the live Caddyfile is operator-managed by hand
-# on the VM (deploy-relay.sh will not overwrite an existing one). This example
-# mirrors what that generator produces, if you change a header here, change
-# it in deploy-relay.sh too (and in frontend/nginx.conf, which carries the
-# same set for the non-Caddy paths). The only intentional structural
-# difference is the (amphive_headers) snippet below: it is a readability
-# device for this reference file, while deploy-relay.sh emits the same header
-# block longhand per site (it's a shell heredoc and has no snippets). The
-# HEADERS THEMSELVES must stay byte-identical across both files.
+# The real Caddyfile is deploy/relay/Caddyfile. It is what the server runs, and
+# deploy/scripts/sync_server_files.sh copies it there. Do not copy this file to
+# the server.
+#
+# This one shows a standalone setup in which Caddy sets the security headers
+# itself. The real one has no header block: the frontend's nginx sets them.
+# If you change a header here, change it in frontend/nginx.conf too.
 #
 # Caddy automatically obtains and renews a Let's Encrypt certificate for the
 # domain (HTTP-01 challenge on :80), persisted in the caddy_data volume.
 #
 # Requirements:
 #   - CADDY_DOMAIN (and CADDY_CPO_DOMAIN, if set) resolve to the VM's public IP.
-#   - GCP firewall allows inbound tcp:80 AND tcp:443 to the VM. Port 80 must
+#   - The server's firewalls allow inbound tcp:80 AND tcp:443. Port 80 must
 #     stay open even though the named sites only redirect on it: that is where
 #     the ACME HTTP-01 challenge is answered, and Caddy serves
 #     /.well-known/acme-challenge/* ahead of any site route, so the redirects
@@ -30,8 +21,8 @@
 
 # Global options. trusted_proxies (M3; updated 2026-09-28 for the Cloudflare
 # front door): amphive.app and cpo.amphive.app now sit behind Cloudflare's
-# free HTTP proxy (mqtt.amphive.app and mail.amphive.app stay DNS-only / grey
-# cloud, MQTT 8883 and SMTP/IMAP can't traverse the CF HTTP proxy), so
+# free HTTP proxy (mqtt.amphive.app stays DNS-only / grey cloud, MQTT 8883
+# can't traverse the CF HTTP proxy), so
 # Caddy's TCP peer is a Cloudflare edge IP, not the visitor, and the private
 # compose-network ranges this block used to list no longer apply. The ranges
 # below are Cloudflare's published edge IPs (refresh occasionally from
@@ -41,9 +32,9 @@
 # ranges, and writes the upstream X-Forwarded-For as that single vouched
 # client IP, any XFF the visitor tried to spoof is discarded. From an
 # untrusted peer (e.g. someone hitting the origin IP directly, bypassing
-# Cloudflare, deliberately still possible; the GCP firewall was NOT locked to
-# these ranges because mail.amphive.app's Let's Encrypt HTTP-01 renewal needs
-# :80 reachable directly) CF-Connecting-IP is ignored and XFF falls back to
+# Cloudflare, deliberately still possible; the server's firewalls are NOT
+# locked to these ranges, so that DNS-only names can get certificates on :80)
+# CF-Connecting-IP is ignored and XFF falls back to
 # the real peer IP, so a direct hit can't spoof identity either. Either way
 # the backend's per-IP rate limiter (backend rate_limit.py) sees a clean
 # single-value XFF it can trust. Verified with `caddy validate` + reload
@@ -60,7 +51,7 @@
 # Snippet so the two named sites and the bare-IP fallback cannot drift apart.
 # Caddy `header <field> <value>` SETS (replaces) the field, so these are the one
 # authoritative copy even though the frontend nginx also emits an identical set.
-# Keep byte-identical with frontend/nginx.conf and deploy/relay/deploy-relay.sh.
+# Keep byte-identical with frontend/nginx.conf.
 #
 #   CSP            mirrors nginx: razorpay script/frame-src, 'unsafe-inline'
 #                  styles, self-hosted data: fonts, wss: websockets, plus
