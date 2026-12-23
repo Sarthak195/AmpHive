@@ -26,7 +26,10 @@ case "$*" in
     cat > /dev/null
     prev=""
     for a in "$@"; do [ "$prev" = -T ] && cp "$a" "$W/smtp.msg"; prev=$a; done ;;
-  *) printf '%s\n' "$*" > "$W/health.args"; [ -z "${STUB_CURL_FAIL:-}" ] ;;
+  *)
+    printf '%s\n' "$*" > "$W/health.args"
+    if [ -n "${STUB_CURL_FAIL_ONCE:-}" ] && [ ! -e "$W/blip" ]; then touch "$W/blip"; exit 22; fi
+    [ -z "${STUB_CURL_FAIL:-}" ] ;;
 esac
 EOF2
 cat > "$STUBS/df" <<'EOF2'
@@ -34,6 +37,7 @@ cat > "$STUBS/df" <<'EOF2'
 echo "Filesystem 1024-blocks Used Available Capacity Mounted"
 echo "/dev/root 10000000 5000000 5000000 ${STUB_DISK_USED:-50}% /"
 EOF2
+printf '#!/usr/bin/env bash\n' > "$STUBS/sleep"
 chmod +x "$STUBS"/*
 
 fail=0
@@ -59,6 +63,9 @@ meminfo 51200
 run;                                   check "low memory (50 MB) mails" mail "available memory 50 MB"
 meminfo 400000; STUB_DISK_USED=95 run; check "low disk (5% free) mails" mail "free disk"
 STUB_CURL_FAIL=1 run;                  check "failed health curl mails" mail "did not return 2xx"
+STUB_CURL_FAIL_ONCE=1 run;             check "one failed try sends no mail" nomail
+if [ -e "$W/blip" ] && [ ! -e "$W/stamps/health" ]; then echo "PASS one failed try starts no cooldown"
+else echo "FAIL one failed try started the cooldown"; fail=1; fi
 
 meminfo 51200
 run;                                   rm -f "$MAIL"

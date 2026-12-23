@@ -71,8 +71,11 @@ if [ -n "$used_pct" ] && [ $((100 - used_pct)) -lt "$MIN_DISK_FREE_PCT" ]; then
     problem disk "free disk on / is $((100 - used_pct))%, below ${MIN_DISK_FREE_PCT}%"
 fi
 
-if ! curl -fsS -m 10 -o /dev/null "$HEALTH_URL" 2>/dev/null; then
-    problem health "$HEALTH_URL did not return 2xx within 10 s"
+# Two tries 30 s apart: a restart must neither mail nor start the cooldown, which
+# would hide a real failure for the next hours.
+probe() { curl -fsS -m 10 -o /dev/null "$HEALTH_URL" 2>/dev/null; }
+if ! probe && ! { sleep 30; probe; }; then
+    problem health "$HEALTH_URL did not return 2xx within 10 s, twice"
 fi
 
 [ -n "$PROBLEMS" ] || exit 0

@@ -16,7 +16,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # With the server unreachable every try waits its full time, about 14 minutes in
+    # all. A job over its limit ends as cancelled, not failed, and sends no mail.
+    timeout-minutes: 20
     env:
       CA_FILE: deploy/config/mqtt-certs/ca.crt
       FIRMWARE_URL: https://fw.amphive.app:8443/amphive-gateway-2.10.0-direct.bin
