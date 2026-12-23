@@ -20,30 +20,23 @@ Also show failures in a message box, for the scheduled run where nobody reads
 the console.
 #>
 param(
-    [string]$Server = 'ubuntu@mqtt.amphive.app',
-    [string]$KeyFile = (Join-Path $HOME '.ssh\oci_amphive'),
+    [string]$KeyFile,   # default: the key in vm_target.ps1
     [string]$Destination = (Join-Path $HOME 'amphive-backups'),
     [switch]$Popup
 )
 
 $ErrorActionPreference = 'Stop'
-$remoteDir = '/home/ubuntu/amphive-relay/backups'
+. (Join-Path $PSScriptRoot 'vm_target.ps1')
+if ($KeyFile) { $VmKeyFile = $KeyFile }
+$remoteDir = "$VmStackDir/backups"
 $keepSets = 14
 $maxAgeHours = 26
 $pattern = '^(?:amphive|config|plug-photos)-(\d{8}-\d{6})\.(?:dump|tar\.gz)$'
 
 try {
-    $knownHosts = (Resolve-Path (Join-Path $PSScriptRoot '..\config\prod_known_hosts')).Path
-    # ssh splits this option on spaces, so a path with one has to stay quoted.
-    if ($knownHosts -match '\s') { $knownHosts = "`"$knownHosts`"" }
-    $sshOptions = @(
-        '-i', $KeyFile,
-        '-o', 'IdentitiesOnly=yes',
-        '-o', "UserKnownHostsFile=$knownHosts",
-        '-o', 'StrictHostKeyChecking=yes',
-        '-o', 'ConnectTimeout=15',
-        '-o', 'BatchMode=yes'   # never wait at a prompt in a scheduled run
-    )
+    if (-not (Test-Path -LiteralPath $VmKeyFile)) { throw "SSH key $VmKeyFile not found" }
+    # BatchMode: never wait at a prompt in a scheduled run.
+    $sshOptions = @(Get-VmSshOptions) + @('-o', 'BatchMode=yes')
 
     # This user only, inherited by every file copied in.
     # FullName: the .NET file calls below do not follow PowerShell's current folder.
@@ -52,8 +45,8 @@ try {
     icacls $Destination /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "could not restrict $Destination to your user (icacls exit $LASTEXITCODE)" }
 
-    $listing = @(ssh @sshOptions $Server "ls -1 $remoteDir")
-    if ($LASTEXITCODE -ne 0) { throw "could not list $remoteDir on $Server (ssh exit $LASTEXITCODE)" }
+    $listing = @(ssh @sshOptions $VmTarget "ls -1 $remoteDir")
+    if ($LASTEXITCODE -ne 0) { throw "could not list $remoteDir on $VmTarget (ssh exit $LASTEXITCODE)" }
     # The names carry the UTC time, so the last by name is the newest.
     $dump = $listing | Where-Object { $_ -match '^amphive-\d{8}-\d{6}\.dump$' } | Sort-Object | Select-Object -Last 1
     if (-not $dump) { throw "there is no database dump in $remoteDir on the server" }
@@ -64,7 +57,7 @@ try {
         $target = Join-Path $Destination $name
         if (Test-Path -LiteralPath $target) { continue }
         # Copy under another name first: a broken transfer must not look like a backup.
-        scp @sshOptions "${Server}:$remoteDir/$name" "$target.part"
+        scp @sshOptions "${VmTarget}:$remoteDir/$name" "$target.part"
         if ($LASTEXITCODE -ne 0) { throw "copying $name failed (scp exit $LASTEXITCODE)" }
         Move-Item -LiteralPath "$target.part" -Destination $target -Force
         Write-Host "copied $name"
