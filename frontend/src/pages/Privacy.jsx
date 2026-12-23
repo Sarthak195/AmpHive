@@ -126,11 +126,11 @@ export default function Privacy() {
         <section className="card">
           <h2>3. Why we hold it</h2>
           <ul className="text-2">
-            <li><strong>To run the service</strong> — authenticate you, start and stop charging, meter it, and bill it.</li>
-            <li><strong>To take payment and issue invoices</strong> — including the GST invoice a billed session requires.</li>
-            <li><strong>To keep the network safe and honest</strong> — detect unauthorised use of a charger, investigate billing disputes, and stop abuse of our endpoints.</li>
-            <li><strong>To tell you what is happening</strong> — session updates, low-credit warnings, receipts and password resets.</li>
-            <li><strong>To meet record-keeping obligations</strong> — tax and accounting records for money that changed hands.</li>
+            <li><strong>To run the service</strong>: authenticate you, start and stop charging, meter it, and bill it.</li>
+            <li><strong>To take payment and issue invoices</strong>: including the GST invoice a billed session requires.</li>
+            <li><strong>To keep the network safe and honest</strong>: detect unauthorised use of a charger, investigate billing disputes, and stop abuse of our endpoints.</li>
+            <li><strong>To tell you what is happening</strong>: session updates, low-credit warnings, receipts and password resets.</li>
+            <li><strong>To meet record-keeping obligations</strong>: tax and accounting records for money that changed hands.</li>
           </ul>
           <p className="text-3 text-sm">
             We do not sell your personal data, and we do not use it for
@@ -146,12 +146,12 @@ export default function Privacy() {
           </p>
           <ul className="text-2">
             <li>
-              <strong>Razorpay</strong> — our payment processor. When you add
+              <strong>Razorpay</strong>: our payment processor. When you add
               charging credit, your payment details go to Razorpay directly;
               we receive back only the amount, status and payment reference.
             </li>
             <li>
-              <strong>Google</strong> — if you choose &ldquo;Continue with
+              <strong>Google</strong>: if you choose &ldquo;Continue with
               Google&rdquo;, Google tells us the verified email address and a
               stable account identifier. The emails the app sends you
               (verification, password reset, receipts and the like) go out
@@ -159,24 +159,24 @@ export default function Privacy() {
               of the database, made when we moved servers in November 2026.
             </li>
             <li>
-              <strong>OpenStreetMap</strong> — the charger map loads its map
+              <strong>OpenStreetMap</strong>: the charger map loads its map
               tiles from OpenStreetMap&apos;s servers, which means those servers
               see your IP address and the area of the map you are viewing.
             </li>
             <li>
               <strong>Your browser&apos;s push service</strong> (Google, Mozilla
-              or Apple, depending on your browser) — only if you enable push
+              or Apple, depending on your browser), only if you enable push
               notifications. It delivers the notification; the message content
               is encrypted to your browser.
             </li>
             <li>
-              <strong>Cloudflare</strong> — runs the DNS for our domain. Web
+              <strong>Cloudflare</strong>: runs the DNS for our domain. Web
               traffic between you and our server may pass through its network,
               where it sees your IP address and what is sent. It will also
               forward mail sent to our support address.
             </li>
             <li>
-              <strong>Oracle Cloud</strong> — hosts our servers, database and
+              <strong>Oracle Cloud</strong>: hosts our servers, database and
               backups, in Mumbai, India.
             </li>
           </ul>
@@ -212,12 +212,12 @@ export default function Privacy() {
         <section className="card">
           <h2>6. How long we keep it</h2>
           <ul className="text-2">
-            <li><strong>Account details</strong> — until you close your account.</li>
-            <li><strong>Charging, payment and invoice records</strong> — kept after closure, in anonymised form, because they are tax and accounting records and they form the host&apos;s earnings history.</li>
-            <li><strong>Detailed charger telemetry</strong> — pruned automatically (currently after 90 days). Your session totals remain.</li>
-            <li><strong>Forwarded charger diagnostic logs</strong> — pruned automatically (currently after 14 days).</li>
-            <li><strong>Database backups</strong> — made every night. The copies on our server and in Oracle&apos;s storage are kept for at most 30 days, so data you delete disappears from them within that time.</li>
-            <li><strong>Other backup copies</strong> — the operator also keeps recent backups on a private computer, and one archive copy from the November 2026 server move in private Google Drive storage. These two do not follow the 30-day limit.</li>
+            <li><strong>Account details</strong>: until you close your account.</li>
+            <li><strong>Charging, payment and invoice records</strong>: kept after closure, in anonymised form, because they are tax and accounting records and they form the host&apos;s earnings history.</li>
+            <li><strong>Detailed charger telemetry</strong>: pruned automatically (currently after 90 days). Your session totals remain.</li>
+            <li><strong>Forwarded charger diagnostic logs</strong>: pruned automatically (currently after 14 days).</li>
+            <li><strong>Database backups</strong>: made every night. The copies on our server and in Oracle&apos;s storage are kept for at most 30 days, so data you delete disappears from them within that time.</li>
+            <li><strong>Other backup copies</strong>: the operator also keeps recent backups on a private computer, and one archive copy from the November 2026 server move in private Google Drive storage. These two do not follow the 30-day limit.</li>
           </ul>
         </section>
 
@@ -276,8 +276,8 @@ export default function Privacy() {
           <h2>9. Where your data is processed</h2>
           <p className="text-2">
             Our servers and database run on Oracle Cloud in Mumbai, India.
-            Some of the providers listed in section 4 — notably Cloudflare,
-            Google and your browser&apos;s push service — operate globally, so
+            Some of the providers listed in section 4, notably Cloudflare,
+            Google and your browser&apos;s push service, operate globally, so
             data handled by them may be processed outside India.
           </p>
         </section>
