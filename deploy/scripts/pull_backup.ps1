@@ -46,7 +46,8 @@ try {
     )
 
     # This user only, inherited by every file copied in.
-    New-Item -ItemType Directory -Force $Destination | Out-Null
+    # FullName: the .NET file calls below do not follow PowerShell's current folder.
+    $Destination = (New-Item -ItemType Directory -Force $Destination).FullName
     $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     icacls $Destination /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "could not restrict $Destination to your user (icacls exit $LASTEXITCODE)" }
