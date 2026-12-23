@@ -25,7 +25,7 @@ const RELEASES = [
   {
     id: 2,
     version: '2.4.0-direct',
-    url: 'https://storage.googleapis.com/amphive-fw/2.4.0.bin',
+    url: 'https://fw.amphive.app:8443/2.4.0.bin',
     notes: 'adds sub-16A cap enforcement',
     is_active: true,
     created_at: '2026-08-01T00:00:00Z',
@@ -33,7 +33,7 @@ const RELEASES = [
   {
     id: 1,
     version: '2.3.0',
-    url: 'https://storage.googleapis.com/amphive-fw/2.3.0.bin',
+    url: 'https://fw.amphive.app:8443/2.3.0.bin',
     notes: null,
     is_active: true,
     created_at: '2026-07-01T00:00:00Z',
@@ -54,7 +54,7 @@ describe('AdminFirmwareReleases', () => {
     expect(await screen.findByText('2.4.0-direct')).toBeInTheDocument();
     expect(screen.getByText('2.3.0')).toBeInTheDocument();
     expect(screen.getByText('adds sub-16A cap enforcement')).toBeInTheDocument();
-    expect(screen.getByText(/amphive-fw\/2\.4\.0\.bin/)).toBeInTheDocument();
+    expect(screen.getByText(/fw\.amphive\.app:8443\/2\.4\.0\.bin/)).toBeInTheDocument();
   });
 
   it('fetches only active releases by default, and all when the toggle is checked', async () => {
@@ -79,14 +79,14 @@ describe('AdminFirmwareReleases', () => {
     await user.type(within(modal).getByLabelText('Version'), '2.5.0-direct');
     await user.type(
       within(modal).getByLabelText('Image URL (https)'),
-      'https://storage.googleapis.com/amphive-fw/2.5.0.bin'
+      'https://fw.amphive.app:8443/2.5.0.bin'
     );
     await user.type(within(modal).getByLabelText(/Notes/), 'test release');
     await user.click(within(modal).getByRole('button', { name: 'Register' }));
 
     expect(api.post).toHaveBeenCalledWith('/api/admin/firmware-releases', {
       version: '2.5.0-direct',
-      url: 'https://storage.googleapis.com/amphive-fw/2.5.0.bin',
+      url: 'https://fw.amphive.app:8443/2.5.0.bin',
       notes: 'test release',
     });
     expect(toast.ok).toHaveBeenCalled();
@@ -101,7 +101,7 @@ describe('AdminFirmwareReleases', () => {
     await user.click(screen.getByRole('button', { name: 'Register release' }));
     const modal = (await screen.findByLabelText('Version')).closest('.modal');
     await user.type(within(modal).getByLabelText('Version'), '2.3.0');
-    await user.type(within(modal).getByLabelText('Image URL (https)'), 'https://storage.googleapis.com/amphive-fw/dup.bin');
+    await user.type(within(modal).getByLabelText('Image URL (https)'), 'https://fw.amphive.app:8443/dup.bin');
     await user.click(within(modal).getByRole('button', { name: 'Register' }));
 
     expect(await screen.findByText("Firmware release '2.3.0' is already registered.")).toBeInTheDocument();

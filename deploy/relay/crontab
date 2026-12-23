@@ -1,0 +1,11 @@
+# Crontab of the ubuntu user on the server, installed by
+# deploy/scripts/sync_server_files.sh --apply. Times are UTC.
+
+# Nightly backup of the database, the config and the charger photos.
+0 21 * * * /home/ubuntu/amphive-relay/backup_db.sh
+# Mail an alert if the last good backup is too old.
+0 1 * * * /home/ubuntu/amphive-relay/check_backup_fresh.sh
+# Mail an alert on low memory or disk, or when the app cannot reach its database.
+*/5 * * * * HEALTH_URL=http://127.0.0.1:8000/api/status /home/ubuntu/amphive-relay/check_host_health.sh
+# Let the firmware server pick up a renewed certificate.
+17 3 * * 0 sudo docker exec fw-nginx nginx -s reload

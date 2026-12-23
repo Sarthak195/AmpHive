@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Create or reset ONE gateway's broker account on the amphive-relay VM.
+# Create or reset ONE gateway's broker account on the production server.
 #
-# Runs ON the VM as the normal user (it calls sudo itself). Normally driven by
-# deploy/scripts/add_gateway_user.ps1, which scp's this file to /tmp and runs
+# Runs ON the server as the normal user (it calls sudo itself). Normally driven
+# by deploy/scripts/add_gateway_user.ps1, which scp's this file to /tmp and runs
 #   bash /tmp/relay_set_gateway_password.sh <gateway_id> [--force]
 # over plain OpenSSH with the password on STDIN (first line). The password
 # never appears on an ssh/sudo command line or in shell history. (It is
 # briefly on the argv of mosquitto_passwd / mosquitto_sub inside the
-# throwaway containers below, i.e. visible to root on the VM for about a
+# throwaway containers below, i.e. visible to root on the server for about a
 # second.)
 #
 # Username == gateway_id. The broker ACL line
@@ -25,10 +25,9 @@
 #
 # Generalised from the reset script used live on 2026-10-19 for 1cc3abb4fb54.
 # Gotchas it encodes:
-#  (a) Feed the password over PLAIN OpenSSH, never `gcloud compute ssh`: on
-#      Windows gcloud goes through plink, which auto-accepts the host key by
-#      writing a "y" line into the remote stdin, so the first line this
-#      script reads would be "y" instead of the password.
+#  (a) Feed the password over PLAIN OpenSSH, never through a wrapper that
+#      answers prompts on stdin: the first line this script reads is taken
+#      as the password.
 #  (b) mosquitto_passwd rejects a file containing blank lines ("Corrupt
 #      password file") although the broker itself ignores them, so it runs
 #      on a copy with blank lines stripped, never on the live file. The

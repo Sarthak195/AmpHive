@@ -1,20 +1,15 @@
 """
 Tests for the raw-body firmware upload endpoint (POST
-/api/admin/firmware-releases/upload) and the (retained, legacy) public image
-host (GET /api/firmware/images/{filename}, routers/firmware_images.py).
+/api/admin/firmware-releases/upload) and the public image route (GET
+/api/firmware/images/{filename}, routers/firmware_images.py).
 
-As of the 2026-08-04 reliability backlog, the upload endpoint PUBLISHES the
-image to the public GCS bucket gs://amphive-fw (keyless, via the VM service
-account — services/firmware_publish.upload_firmware_image) and registers the
-bucket URL, instead of self-hosting on the backend disk. These tests patch
-`backend.routers.admin.upload_firmware_image` so they never touch the network,
-assert the registered URL is the storage.googleapis.com bucket URL, and prove
-nothing is written to local disk. The GET image host is retained for
-back-compat with already-registered self-hosted URLs and is still covered.
+The upload writes the image into FIRMWARE_IMAGE_DIR (a real temporary folder
+here) and registers <FIRMWARE_PUBLIC_BASE_URL>/<file>.
 
 DB-free direct-call style (same as test_admin_router.py): the endpoints are
 imported and called directly with a mocked AsyncSession and a fake Request
-whose async body() returns the crafted image bytes.
+whose async body() returns the crafted image bytes. One test goes through the
+real app to read the uploaded bytes back.
 """
 import os
 import struct
@@ -28,7 +23,6 @@ from fastapi.responses import FileResponse
 from backend.database.models import UserRole
 from backend.routers.admin import admin_upload_firmware_release
 from backend.routers.firmware_images import get_firmware_image
-from backend.services.firmware_publish import FirmwarePublishError
 
 # esp_app_desc_t magic word (little-endian uint32 @ offset 32 of an app image).
 _DESC_MAGIC = 0xABCD5432
@@ -82,37 +76,40 @@ def _make_image(version="2.4.0-direct", project_name="amphive-gateway",
     return bytes(buf)
 
 
-def _patch_publish(monkeypatch):
-    """Patch the GCS publisher the upload endpoint calls so no test hits the
-    network. Returns the list of (filename, data) it was invoked with — empty
-    if the endpoint 400s/413s before ever publishing."""
-    calls = []
+_BASE = "https://fw.amphive.app:8443"
 
-    def fake(filename, data):
-        calls.append((filename, data))
-        return f"https://storage.googleapis.com/amphive-fw/{filename}"
 
-    monkeypatch.setattr("backend.routers.admin.upload_firmware_image", fake)
-    return calls
+@pytest.fixture(autouse=True)
+def store(monkeypatch, tmp_path):
+    folder = tmp_path / "firmware-images"
+    monkeypatch.setenv("FIRMWARE_IMAGE_DIR", str(folder))
+    monkeypatch.delenv("FIRMWARE_PUBLIC_BASE_URL", raising=False)
+    return folder
+
+
+def _stored(folder):
+    """{file name: bytes} of everything the upload left in the folder."""
+    if not folder.exists():
+        return {}
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
 
 
 def _inactive_release(release_id=42, version="2.5.0-direct"):
     r = MagicMock()
     r.id = release_id
     r.version = version
-    r.url = "https://storage.googleapis.com/amphive-fw/old.bin"
+    r.url = f"{_BASE}/old.bin"
     r.notes = "old notes"
     r.is_active = False
     r.created_at = datetime.now(timezone.utc)
     return r
 
 
-# --- upload success (now publishes to GCS) ---------------------------------
+# --- upload success --------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_upload_success_publishes_to_gcs_and_registers(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_success_writes_the_file_and_registers(store):
     img = _make_image(version="2.4.0-direct")
     db = _db(_scalar_one_or_none(None))  # no duplicate version
 
@@ -120,14 +117,11 @@ async def test_upload_success_publishes_to_gcs_and_registers(monkeypatch):
 
     assert resp["version"] == "2.4.0-direct"
     assert resp["filename"] == "amphive-gateway-2.4.0-direct.bin"
-    assert resp["url"] == (
-        "https://storage.googleapis.com/amphive-fw/amphive-gateway-2.4.0-direct.bin"
-    )
+    assert resp["url"] == f"{_BASE}/amphive-gateway-2.4.0-direct.bin"
     assert resp["size_bytes"] == len(img)
     assert resp["is_active"] is True
 
-    # The raw bytes were handed to the GCS publisher (not written to disk).
-    assert calls == [("amphive-gateway-2.4.0-direct.bin", img)]
+    assert _stored(store) == {"amphive-gateway-2.4.0-direct.bin": img}
 
     release_added = db.add.call_args_list[0][0][0]
     assert type(release_added).__name__ == "FirmwareRelease"
@@ -140,27 +134,27 @@ async def test_upload_success_publishes_to_gcs_and_registers(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_upload_url_is_bucket_url_regardless_of_origin_env(monkeypatch):
-    """The registered URL no longer derives from PUBLIC_API_ORIGIN/
-    FRONTEND_ORIGIN — it's always the public GCS bucket URL."""
-    calls = _patch_publish(monkeypatch)
+async def test_upload_url_comes_from_firmware_public_base_url_only(monkeypatch):
+    """The registered URL does not derive from PUBLIC_API_ORIGIN or
+    FRONTEND_ORIGIN: only FIRMWARE_PUBLIC_BASE_URL moves it."""
     monkeypatch.setenv("PUBLIC_API_ORIGIN", "https://api.amphive.app")
     monkeypatch.setenv("FRONTEND_ORIGIN", "https://amphive.app")
+    monkeypatch.setenv("FIRMWARE_PUBLIC_BASE_URL", "https://fw.example.test:8443/")
     img = _make_image(version="3.0.0")
     db = _db(_scalar_one_or_none(None))
 
     resp = await admin_upload_firmware_release(_request(img), _admin(), db, notes=None)
 
-    assert resp["url"] == "https://storage.googleapis.com/amphive-fw/amphive-gateway-3.0.0.bin"
-    assert calls == [("amphive-gateway-3.0.0.bin", img)]
+    assert resp["url"] == "https://fw.example.test:8443/amphive-gateway-3.0.0.bin"
 
 
 # --- re-upload of a DEACTIVATED version overwrites + reactivates ------------
 
 
 @pytest.mark.asyncio
-async def test_upload_reactivates_deactivated_version(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_reactivates_deactivated_version(store):
+    store.mkdir()
+    (store / "amphive-gateway-2.5.0-direct.bin").write_bytes(b"old image")
     img = _make_image(version="2.5.0-direct")
     existing = _inactive_release(release_id=42, version="2.5.0-direct")
     db = _db(_scalar_one_or_none(existing))  # duplicate found — but INACTIVE
@@ -169,15 +163,13 @@ async def test_upload_reactivates_deactivated_version(monkeypatch):
 
     assert resp["id"] == 42
     assert resp["is_active"] is True
-    assert resp["url"] == (
-        "https://storage.googleapis.com/amphive-fw/amphive-gateway-2.5.0-direct.bin"
-    )
+    assert resp["url"] == f"{_BASE}/amphive-gateway-2.5.0-direct.bin"
     # The in-place row was overwritten + reactivated.
     assert existing.is_active is True
     assert existing.url == resp["url"]
     assert existing.notes == "fresh"
-    # Bytes were re-published to GCS.
-    assert calls == [("amphive-gateway-2.5.0-direct.bin", img)]
+    # The file was overwritten with the new bytes.
+    assert _stored(store) == {"amphive-gateway-2.5.0-direct.bin": img}
     # No new FirmwareRelease row inserted — only the audit row.
     assert db.add.call_count == 1
     audit_added = db.add.call_args_list[0][0][0]
@@ -185,8 +177,7 @@ async def test_upload_reactivates_deactivated_version(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_upload_active_duplicate_version_400_publishes_nothing(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_active_duplicate_version_400_publishes_nothing(store):
     img = _make_image(version="2.4.0-direct")
     active = MagicMock()
     active.is_active = True
@@ -197,29 +188,28 @@ async def test_upload_active_duplicate_version_400_publishes_nothing(monkeypatch
         await admin_upload_firmware_release(_request(img), _admin(), db, notes=None)
     assert exc.value.status_code == 400
     assert "already registered" in exc.value.detail
-    # An active duplicate is rejected BEFORE any GCS publish or DB write.
-    assert calls == []
+    # An active duplicate is rejected BEFORE any file or DB write.
+    assert _stored(store) == {}
     db.add.assert_not_called()
 
 
-# --- GCS publish failure surfaces as 502 -----------------------------------
+# --- a failed write is our fault: 500 ---------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_upload_gcs_publish_failure_502(monkeypatch):
-    def boom(filename, data):
-        raise FirmwarePublishError("bucket denied: objectCreator missing")
-
-    monkeypatch.setattr("backend.routers.admin.upload_firmware_image", boom)
+async def test_upload_unwritable_folder_500(monkeypatch, tmp_path):
+    not_a_folder = tmp_path / "taken"
+    not_a_folder.write_bytes(b"")
+    monkeypatch.setenv("FIRMWARE_IMAGE_DIR", str(not_a_folder))
     img = _make_image(version="2.4.0-direct")
     db = _db(_scalar_one_or_none(None))
 
     with pytest.raises(HTTPException) as exc:
         await admin_upload_firmware_release(_request(img), _admin(), db, notes=None)
-    assert exc.value.status_code == 502
-    assert "storage bucket" in exc.value.detail.lower()
-    assert "bucket denied" in exc.value.detail
-    # A publish failure means nothing gets registered.
+    assert exc.value.status_code == 500
+    # The admin may see the reason.
+    assert "Could not write amphive-gateway-2.4.0-direct.bin" in exc.value.detail
+    # A failed write means nothing gets registered.
     db.add.assert_not_called()
 
 
@@ -227,8 +217,7 @@ async def test_upload_gcs_publish_failure_502(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_upload_not_esp32_image_400(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_not_esp32_image_400(store):
     img = bytearray(_make_image())
     img[0] = 0x00  # not the 0xE9 image magic byte
     db = _db()
@@ -236,60 +225,92 @@ async def test_upload_not_esp32_image_400(monkeypatch):
         await admin_upload_firmware_release(_request(bytes(img)), _admin(), db, notes=None)
     assert exc.value.status_code == 400
     assert "esp32 app image" in exc.value.detail.lower()
-    assert calls == []
+    assert _stored(store) == {}
 
 
 @pytest.mark.asyncio
-async def test_upload_bad_descriptor_magic_400(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_bad_descriptor_magic_400(store):
     img = _make_image(desc_magic=0x00000000)
     db = _db()
     with pytest.raises(HTTPException) as exc:
         await admin_upload_firmware_release(_request(img), _admin(), db, notes=None)
     assert exc.value.status_code == 400
     assert "descriptor magic" in exc.value.detail.lower()
-    assert calls == []
+    assert _stored(store) == {}
 
 
 @pytest.mark.asyncio
-async def test_upload_wrong_project_name_400(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_wrong_project_name_400(store):
     img = _make_image(project_name="some-other-app")
     db = _db()
     with pytest.raises(HTTPException) as exc:
         await admin_upload_firmware_release(_request(img), _admin(), db, notes=None)
     assert exc.value.status_code == 400
     assert "some-other-app" in exc.value.detail
-    assert calls == []  # nothing published
+    assert _stored(store) == {}  # nothing published
 
 
 @pytest.mark.asyncio
-async def test_upload_malformed_version_in_image_400(monkeypatch):
+async def test_upload_malformed_version_in_image_400(store):
     """A version parsed from the image that fails the reused
     AdminFirmwareReleaseCreateRequest version regex is a 400 — surfaced before
-    any GCS publish."""
-    calls = _patch_publish(monkeypatch)
+    anything is written."""
     img = _make_image(version="2.4")  # not X.Y.Z
     db = _db()
     with pytest.raises(HTTPException) as exc:
         await admin_upload_firmware_release(_request(img), _admin(), db, notes=None)
     assert exc.value.status_code == 400
     assert "2.4" in exc.value.detail
-    assert calls == []
+    assert _stored(store) == {}
 
 
 @pytest.mark.asyncio
-async def test_upload_oversized_413(monkeypatch):
-    calls = _patch_publish(monkeypatch)
+async def test_upload_oversized_413(store):
     big = b"\xe9" + b"\x00" * (4 * 1024 * 1024 + 1)
     db = _db()
     with pytest.raises(HTTPException) as exc:
         await admin_upload_firmware_release(_request(big), _admin(), db, notes=None)
     assert exc.value.status_code == 413
-    assert calls == []
+    assert _stored(store) == {}
 
 
-# --- retained public image host (legacy back-compat) -----------------------
+# --- upload, then download through the real app ----------------------------
+
+
+def test_uploaded_bytes_come_back_from_the_image_route(store):
+    from fastapi.testclient import TestClient
+
+    import backend.main as main
+    from backend.database.db import get_db
+    from backend.services.rbac import get_current_user
+
+    img = _make_image(version="2.6.0-direct", total_len=4096)
+    db = _db(_scalar_one_or_none(None))
+
+    async def _get_db():
+        yield db
+
+    api = main.app.other_asgi_app  # main.app is the socket.io wrapper
+    api.dependency_overrides[get_db] = _get_db
+    api.dependency_overrides[get_current_user] = _admin
+    try:
+        client = TestClient(main.app)
+        up = client.post(
+            "/api/admin/firmware-releases/upload",
+            content=img,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert up.status_code == 200, up.text
+        down = client.get(f"/api/firmware/images/{up.json()['filename']}")
+    finally:
+        api.dependency_overrides.pop(get_db, None)
+        api.dependency_overrides.pop(get_current_user, None)
+
+    assert down.status_code == 200
+    assert down.content == img
+
+
+# --- public image route -----------------------------------------------------
 
 
 @pytest.mark.asyncio

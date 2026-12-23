@@ -2,6 +2,10 @@
 # =============================================================================
 # AmpHive Relay Host Bootstrap
 #
+# LEGACY: the first-time setup of the old Google server. It stops at once unless
+# AMPHIVE_ALLOW_LEGACY_BOOTSTRAP=1. The current server is described in
+# deploy/docs/oracle_server.md.
+#
 # Runs ON amphive-relay (GCP e2-micro, us-west1, 1 GB RAM, free tier) — NOT on
 # the dev box, NOT on amphive-vm-in. Idempotent: safe to re-run after a
 # partial failure or to pick up a refreshed docker-compose.relay.yml / .env.
@@ -39,6 +43,14 @@
 #   7. Polls http://localhost:8000/api/health until it answers (or times out).
 # =============================================================================
 set -euo pipefail
+
+# It expects source trees and build: keys that the compose file next to it no
+# longer has, so a run on today's server would be a mistake.
+if [ "${AMPHIVE_ALLOW_LEGACY_BOOTSTRAP:-}" != 1 ]; then
+  echo "deploy-relay.sh set up the old Google server. For the current one see deploy/docs/oracle_server.md." >&2
+  echo "To run it anyway, set AMPHIVE_ALLOW_LEGACY_BOOTSTRAP=1." >&2
+  exit 1
+fi
 
 WORKDIR="${AMPHIVE_RELAY_DIR:-$HOME/amphive}"
 ZONE_HINT="us-west1-<zone>"   # cosmetic only — used in printed scp examples

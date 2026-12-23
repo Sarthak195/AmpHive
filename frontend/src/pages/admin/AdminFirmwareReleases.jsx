@@ -5,10 +5,9 @@
  *
  * Two ways to add a release: "Register release" points at an already-published
  * https URL (docs/FIRMWARE.md §7 / deploy/scripts/publish_firmware.ps1), while
- * "Upload image" streams the raw signed .bin — the backend publishes it to the
- * public bucket gs://amphive-fw (keyless, via the VM service account) and
- * registers the bucket URL. Deactivate/Reactivate soft-toggle a release in/out
- * of the CPO version picker.
+ * "Upload image" streams the raw signed .bin: the backend saves it on the server
+ * and registers its https://fw.amphive.app:8443/ URL. Deactivate/Reactivate
+ * soft-toggle a release in/out of the CPO version picker.
  *
  * Data: GET /api/admin/firmware-releases?active=, POST
  * /api/admin/firmware-releases, POST /api/admin/firmware-releases/upload, POST
@@ -276,9 +275,9 @@ export default function AdminFirmwareReleases() {
         <form className="stack" onSubmit={submitRegister}>
           <p className="text-2 text-sm">
             This registers a version pointer for the CPO picker — it does not
-            upload a binary. Publish the image first (<code>gcloud storage cp</code> to{' '}
-            <code>gs://amphive-fw</code>, or <code>deploy/scripts/publish_firmware.ps1</code>),
-            then paste its public URL below.
+            upload a binary. Publish the image first, then paste its URL below. It should
+            start with <code>https://fw.amphive.app:8443/</code>: gateways cannot download
+            from the normal HTTPS port.
           </p>
           <div className="field">
             <label className="field-label" htmlFor="fw-version">
@@ -303,7 +302,7 @@ export default function AdminFirmwareReleases() {
               className="input"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://storage.googleapis.com/amphive-fw/amphive-gateway-2.4.0.bin"
+              placeholder="https://fw.amphive.app:8443/amphive-gateway-2.4.0.bin"
               pattern="https://.*"
               required
             />
@@ -336,8 +335,8 @@ export default function AdminFirmwareReleases() {
         <form className="stack" onSubmit={submitUpload}>
           <p className="text-2 text-sm">
             Signed build output (<code>build/amphive-gateway.bin</code>) — version is read from
-            the image itself. It&apos;s published to <code>gs://amphive-fw</code> and registered
-            in one step, so there&apos;s no URL to paste.
+            the image itself. It&apos;s published at <code>https://fw.amphive.app:8443/</code>{' '}
+            (gateways need that port) and registered in one step, so there&apos;s no URL to paste.
           </p>
           <div className="field">
             <label className="field-label" htmlFor="fw-upload-file">

@@ -270,7 +270,9 @@ async def test_tariff_preview_override_carries_the_idle_terms():
 def _invite(**kw):
     base = dict(
         id=5, group_id=11, tenant_id=1, email="friend@example.com",
-        accepted_at=None, revoked_at=None, expires_at=NOW + timedelta(days=7),
+        accepted_at=None, revoked_at=None,
+        # Real clock, not NOW: the code under test compares with the current time.
+        expires_at=datetime.now(timezone.utc) + timedelta(days=7),
     )
     base.update(kw)
     return SimpleNamespace(**base)

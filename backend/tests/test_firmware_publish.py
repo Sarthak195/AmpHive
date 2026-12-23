@@ -1,105 +1,94 @@
 """
-Unit tests for services/firmware_publish.upload_firmware_image — the keyless
-GCS uploader the admin firmware-upload endpoint uses.
-
-These stub out google.auth.default (the metadata-server ADC lookup) and the
-AuthorizedSession so nothing hits the network or needs GCP credentials: the
-point is to pin the auth wiring, the JSON-upload URL, the octet-stream header,
-and the error mapping.
+Unit tests for services/firmware_publish: the folder on disk that the admin
+firmware-upload endpoint writes and fw-nginx serves. Real temporary folders,
+no mocks of the filesystem unless a failure has to be forced.
 """
+import os
+import stat
+
 import pytest
 
 from backend.services import firmware_publish
-from backend.services.firmware_publish import FirmwarePublishError, upload_firmware_image
+from backend.services.firmware_publish import (
+    FirmwarePublishError,
+    firmware_public_url,
+    upload_firmware_image,
+)
+
+_NAME = "amphive-gateway-2.4.0-direct.bin"
 
 
-class _Resp:
-    def __init__(self, status_code=200, text=""):
-        self.status_code = status_code
-        self.text = text
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    folder = tmp_path / "firmware-images"  # not created yet, the upload does it
+    monkeypatch.setenv("FIRMWARE_IMAGE_DIR", str(folder))
+    monkeypatch.delenv("FIRMWARE_PUBLIC_BASE_URL", raising=False)
+    return folder
 
 
-class _Session:
-    """Records the single .post the uploader makes and returns a canned resp."""
-    def __init__(self, resp):
-        self._resp = resp
-        self.calls = []
+def test_upload_writes_the_file_and_returns_the_port_8443_url(store):
+    out = upload_firmware_image(_NAME, b"\xe9payload")
 
-    def post(self, url, data=None, headers=None, timeout=None):
-        self.calls.append({"url": url, "data": data, "headers": headers, "timeout": timeout})
-        return self._resp
+    assert out == f"https://fw.amphive.app:8443/{_NAME}"
+    assert (store / _NAME).read_bytes() == b"\xe9payload"
+    assert os.listdir(store) == [_NAME]  # no temporary file left behind
 
 
-def _stub_auth(monkeypatch, session):
-    monkeypatch.setattr(
-        firmware_publish.google.auth, "default", lambda scopes=None: ("creds", "proj")
-    )
-    monkeypatch.setattr(
-        firmware_publish.google.auth.transport.requests,
-        "AuthorizedSession",
-        lambda credentials: session,
-    )
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
+def test_uploaded_file_is_readable_by_the_web_server(store):
+    upload_firmware_image(_NAME, b"x")
+
+    assert stat.S_IMODE((store / _NAME).stat().st_mode) == 0o644
 
 
-def test_upload_posts_to_gcs_json_media_api(monkeypatch):
-    session = _Session(_Resp(status_code=200))
-    _stub_auth(monkeypatch, session)
+@pytest.mark.parametrize("base", ["https://fw.example.test:9000", "https://fw.example.test:9000/"])
+def test_public_base_url_override(monkeypatch, base):
+    monkeypatch.setenv("FIRMWARE_PUBLIC_BASE_URL", base)
 
-    out = upload_firmware_image("amphive-gateway-2.4.0-direct.bin", b"\xe9payload")
-
-    assert out == (
-        "https://storage.googleapis.com/amphive-fw/amphive-gateway-2.4.0-direct.bin"
-    )
-    assert len(session.calls) == 1
-    call = session.calls[0]
-    assert call["url"] == (
-        "https://storage.googleapis.com/upload/storage/v1/b/amphive-fw/o"
-        "?uploadType=media&name=amphive-gateway-2.4.0-direct.bin"
-    )
-    assert call["data"] == b"\xe9payload"
-    assert call["headers"]["Content-Type"] == "application/octet-stream"
+    assert firmware_public_url(_NAME) == f"https://fw.example.test:9000/{_NAME}"
 
 
-def test_upload_honors_bucket_override(monkeypatch):
-    session = _Session(_Resp(status_code=200))
-    _stub_auth(monkeypatch, session)
-    monkeypatch.setenv("FIRMWARE_GCS_BUCKET", "my-other-bucket")
+def test_upload_overwrites_an_existing_file(store):
+    upload_firmware_image(_NAME, b"first, and longer")
+    upload_firmware_image(_NAME, b"second")
 
-    out = upload_firmware_image("amphive-gateway-9.9.9.bin", b"x")
-
-    assert out == "https://storage.googleapis.com/my-other-bucket/amphive-gateway-9.9.9.bin"
-    assert "/b/my-other-bucket/o" in session.calls[0]["url"]
+    assert (store / _NAME).read_bytes() == b"second"
+    assert os.listdir(store) == [_NAME]
 
 
-def test_upload_non_2xx_raises_with_status_and_body(monkeypatch):
-    session = _Session(_Resp(status_code=403, text="Forbidden: objectCreator missing"))
-    _stub_auth(monkeypatch, session)
+@pytest.mark.parametrize("name", [
+    "amphive-gateway-" + "1" * 65 + ".bin",  # longer than any version
+    "passwd",
+    "evil.bin",
+    "amphive-gateway-2.4.0.txt",
+    "../amphive-gateway-2.4.0.bin",
+    "amphive-gateway-/../../x.bin",
+])
+def test_upload_refuses_other_names(store, tmp_path, name):
+    with pytest.raises(FirmwarePublishError, match="Refusing"):
+        upload_firmware_image(name, b"x")
 
-    with pytest.raises(FirmwarePublishError) as exc:
-        upload_firmware_image("amphive-gateway-2.4.0-direct.bin", b"x")
-    msg = str(exc.value)
-    assert "403" in msg
-    assert "objectCreator missing" in msg
-
-
-def test_upload_credential_error_raises_firmware_publish_error(monkeypatch):
-    def _boom(scopes=None):
-        raise RuntimeError("metadata server unreachable")
-
-    monkeypatch.setattr(firmware_publish.google.auth, "default", _boom)
-
-    with pytest.raises(FirmwarePublishError) as exc:
-        upload_firmware_image("amphive-gateway-2.4.0-direct.bin", b"x")
-    assert "credentials" in str(exc.value).lower()
+    assert list(tmp_path.rglob("*")) == []
 
 
-def test_upload_network_error_raises_firmware_publish_error(monkeypatch):
-    class _DeadSession:
-        def post(self, *a, **k):
-            raise OSError("connection reset")
+def test_upload_into_an_unusable_folder_raises(monkeypatch, tmp_path):
+    not_a_folder = tmp_path / "taken"
+    not_a_folder.write_bytes(b"")
+    monkeypatch.setenv("FIRMWARE_IMAGE_DIR", str(not_a_folder))
 
-    _stub_auth(monkeypatch, _DeadSession())
+    with pytest.raises(FirmwarePublishError, match="Could not write"):
+        upload_firmware_image(_NAME, b"x")
 
-    with pytest.raises(FirmwarePublishError) as exc:
-        upload_firmware_image("amphive-gateway-2.4.0-direct.bin", b"x")
-    assert "network error" in str(exc.value).lower()
+
+def test_failed_write_keeps_the_old_file_and_no_temporary_one(store, monkeypatch):
+    upload_firmware_image(_NAME, b"good")
+
+    def _boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(firmware_publish.os, "replace", _boom)
+    with pytest.raises(FirmwarePublishError, match="disk full"):
+        upload_firmware_image(_NAME, b"half")
+
+    assert (store / _NAME).read_bytes() == b"good"
+    assert os.listdir(store) == [_NAME]

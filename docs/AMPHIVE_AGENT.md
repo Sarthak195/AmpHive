@@ -226,7 +226,7 @@ Run it (the `sim` provider needs no hardware):
 ```bash
 pip install -e agent            # or: pip install "python-kasa>=0.7" "paho-mqtt>=2.0"
 export AMPHIVE_GATEWAY_ID=agent-lab-01
-export AMPHIVE_BROKER=8.231.81.12                       # public TLS listener
+export AMPHIVE_BROKER=mqtt.amphive.app                  # public TLS listener
 export AMPHIVE_CA_FILE=deploy/config/mqtt-certs/ca.crt  # AmpHive CA (self-signed broker)
 export AMPHIVE_PROVIDERS=kasa    # or: sim  (comma-separate to combine)
 # Per-gateway creds — USER must equal the gateway_id (broker ACLs scope each

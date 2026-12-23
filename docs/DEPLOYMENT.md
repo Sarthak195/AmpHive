@@ -1,101 +1,506 @@
 # AmpHive — Deployment
 
-*Verified against `deploy/`, `scripts/`, and `tools/` on 2026-07-20.*
+*Rewritten 2026-12-23 for the Oracle Cloud server. [Section 7](#7-records-of-past-deploys-google-server) keeps the dated records of the Google server.*
 
-The deployment model is **Docker Compose on a GCP Compute Engine VM**.
-(The K3s manifests under `deploy/k8s/` were **retired 2026-07-07** — see
+The deployment model is **Docker Compose on one Oracle Cloud VM**.
+(The K3s manifests under `deploy/k8s/` were **retired 2026-07-07**, see
 [§5](#5-kubernetes-manifests-deployk8s-retired) and `deploy/k8s/README.md`;
 they are unmaintained reference material, not an alternative.)
 
 ---
 
-## 1. Live deployment — GCP free-tier VM + Docker Compose
+## 1. Live deployment: Oracle Cloud server + Docker Compose
 
-**Since the 2026-07-27 consolidation** the whole stack runs on ONE always-free
-e2-micro (see `deploy/docs/relay_consolidation_runbook.md` for how it got
-there; the previous paid `amphive-vm-in` / static-IP setup is deleted).
+Production moved from Google Cloud to Oracle Cloud on **2026-11-29**. The Google
+VM and its address were released: never contact the old address, it may belong
+to someone else now. Access and host setup:
+[deploy/docs/oracle_server.md](../deploy/docs/oracle_server.md).
 
 | Resource | Value |
 |----------|-------|
-| Compute VM | `amphive-relay`, zone `us-west1-a`, `e2-micro` (2 shared vCPU / 1 GB RAM + 2 GB swapfile), always-free tier — hosting cost $0/mo |
-| Public IP | `8.235.4.66`, **reserved/static** (`gcloud compute addresses list` shows `amphive-relay-ip`, IN_USE). This doc previously said "ephemeral"; that was wrong, and it matters now that an **MX record** points here, a changing IP would silently break mail, not just the web. Verified across a stop/start during the 2026-08-18 resize: the address held. A records: `@`, `cpo`, `mqtt`, `mail`. |
-| Database | PostgreSQL 15 as a Docker container. Data persists in the `amphive-relay_pgdata` named volume; nightly pg_dump → GCS + a recovery disk snapshot exist (see runbooks). |
+| Server | `amphive-micro`, Oracle Cloud Always Free, Mumbai (`ap-mumbai-1`): E2.1.Micro, 2 vCPU threads, 1 GB RAM + 2 GB swap, 45 GB disk, x86_64. Hosting cost is zero |
+| System | Ubuntu 24.04, Docker 29, Compose v2 (`docker` needs `sudo`) |
+| Address | `130.210.102.12`; scripts use the DNS-only name `mqtt.amphive.app` |
+| Login | `ubuntu`, key `~/.ssh/oci_amphive`, key-only SSH. Host keys are pinned in `deploy/config/prod_known_hosts` |
+| Stack folder | `/home/ubuntu/amphive-relay` (the old folder name was kept on purpose) |
+| Compose | `docker-compose.relay.yml`, project `amphive-relay`: containers `amphive-relay-<service>-1`, volumes `amphive-relay_<volume>` |
+| Open ports | 22, 80, 443, 8443, 8883 (Oracle security list and the host's iptables) |
+| Outgoing mail | port 25 is blocked, 587 to `smtp.gmail.com` works |
+| DNS | `amphive.app` and `cpo.amphive.app` proxied by Cloudflare; `mqtt` and `fw` DNS-only; no MX record ([cloudflare_and_mail.md](../deploy/docs/cloudflare_and_mail.md)) |
 
-The VM runs `deploy/relay/docker-compose.relay.yml` from `~/amphive-relay/`
-(`docker-compose.relay.yml`, `.env`, `Caddyfile`, `config/` with the mosquitto
-config + broker certs + passwd/ACL, and `backend/` + `frontend/` source staged
-by the deploy script). Services are **image-pinned** (`amphive_backend:latest`,
-`amphive_frontend:latest`) with per-container `mem_limit`s sized for 1 GB RAM —
-there are no `build:` keys; the deploy script rebuilds the images explicitly.
-The older `deploy/docker/docker-compose.tls.yml` / `docker-compose.prod.yml`
-files describe the retired two-VM-era stack and are kept for reference.
+From the repo root:
+
+```bash
+ssh -i ~/.ssh/oci_amphive -o IdentitiesOnly=yes \
+  -o UserKnownHostsFile=deploy/config/prod_known_hosts \
+  -o StrictHostKeyChecking=yes -o ConnectTimeout=15 ubuntu@mqtt.amphive.app
+```
+
+The stack folder holds the compose file, `.env`, `Caddyfile`, `config/`
+(mosquitto config, passwd, ACL, broker certs) and `fw-nginx/nginx.conf`. The
+database, certificates, firmware images and photos are in Docker volumes on the
+server's disk.
 
 ### Containers (relay compose)
 
-Compose-default names (`amphive-relay-<service>-1`) except the optional fake
-plug (`amphive-fake-plug`, its own compose project `fakeplug`, **kept stopped**
-since 2026-10-20; start/stop in [TESTING.md](TESTING.md)). Every container's
-stdout log is capped by the json-file driver: 3 files of 10 MB for db,
-backend, frontend, caddy and the fake plug, 3 files of 5 MB for mqtt (the
-`x-logging` / `x-logging-mqtt` anchors in the repo compose, 2026-10-20; the
-live copy on the VM gets the same values by hand, since deploy.ps1 doesn't
-ship the compose file). The same applies to `stop_grace_period: 60s` on the
-`db` service (added 2026-11-15 so `docker stop` does not SIGKILL Postgres
-mid-checkpoint): add that line to the live compose on the VM by hand and
-recreate `db`. mosquitto logs to **stdout only** (no file mirror on
-this stack). Restart policy `unless-stopped`.
+Services are image-pinned. The repo copy of the compose file is
+`deploy/relay/docker-compose.relay.yml`.
 
-| Container | Image/build | Port | Notes |
-|-----------|-------------|------|---------|
-| caddy | `caddy:2-alpine` | **80, 443** | The only public web entrypoint. Terminates HTTPS with an auto-renewed Let's Encrypt cert for `CADDY_DOMAIN` (HTTP-01; cert persists in the `caddy_data` volume); HTTP and bare-IP requests redirect to the canonical https origin. |
-| frontend | `amphive_frontend:latest` | internal | Nginx serves the SPA + proxies `/api/` and `/socket.io/` → backend; reached only by Caddy as `frontend:80`. |
-| backend | `amphive_backend:latest` | 8000 | env via `${...}` from `.env`; depends on `db` + `mqtt`. |
-| db | `postgres:15-alpine` | internal | Postgres on the VM itself. `POSTGRES_PASSWORD` interpolated from `.env` (value rotated 2026-07-06). |
-| mqtt | `eclipse-mosquitto:2.0` | **8883 public TLS** (1883 internal-only) | auth + topic ACLs + persistence volumes + authenticated healthcheck — see [§2](#2-mqtt-broker-config-deployconfigmosquittoconf) |
+| Container (service) | Image | Port | Notes |
+|---------------------|-------|------|-------|
+| caddy | `caddy:2-alpine` | **80, 443** | HTTPS for `amphive.app` and `cpo.amphive.app`. Issues and renews the certificates, including `fw.amphive.app`'s, which `fw-nginx` reads (volume `caddydata`). |
+| frontend | `amphive_frontend:latest` | internal | nginx serves the SPA and proxies `/api/` and `/socket.io/` to the backend. |
+| backend | `amphive_backend:latest` | 127.0.0.1:8000 | Settings from `.env`. Runs as uid 10001 with every capability dropped. Volumes `firmware_images` (`/app/data/firmware-images`) and `plug_photos` (`/app/data/plug-photos`). |
+| db | `postgres:15-alpine` | internal | Volume `pgdata`. |
+| mqtt | `eclipse-mosquitto:2.0` | **8883 public TLS** (1883 internal) | Auth, topic ACLs, volume `mqttdata`; see [§2](#2-mqtt-broker-config-deployconfigmosquittoconf). |
+| fw-nginx (container name `fw-nginx`) | `nginx:alpine` | **8443** | Firmware downloads only, `ssl_buffer_size 2k`, `mem_limit` 32m. Mounts `firmware_images` and `caddydata` read-only. |
 
+**Why firmware has its own port.** The gateway's TLS code fails on large TLS
+records. Over the air only `https://fw.amphive.app:8443/<file>` works: Caddy on
+443, Cloudflare and Oracle Object Storage all fail on the device although a
+browser downloads the same file. The device checks the image's ECDSA signature
+itself. See [FIRMWARE.md](FIRMWARE.md).
 
+**What the server runs today.** The 2026-12-23 batch is built, not deployed.
+Until it is, the server has the compose file copied from the Google server,
+`fw-nginx` as a standalone container, and no `plug_photos` volume. A new named
+volume starts out owned by root and the backend is uid 10001, so `plug_photos`
+needs one `chown` after its first start (command in
+[oracle_server.md](../deploy/docs/oracle_server.md)).
+
+The compose file caps every container's stdout log (json-file driver). Mosquitto
+logs to stdout.
 
 ### Compose file differences
 
 | | root `docker-compose.yml` | `deploy/docker/docker-compose.dev.yml` | `deploy/docker/docker-compose.prod.yml` |
 |--|--|--|--|
-| Local Postgres | ✅ `amphive-db-dev` | ✅ | ✅ `amphive-db` (same VM) |
+| Local Postgres | ✅ `amphive-db-dev` | ✅ | ✅ `amphive-db` (same host) |
 | Secrets env | ✅ via `${...}` | ❌ (DB+MQTT only) | ✅ via `${...}` |
 | mqtt healthcheck | ❌ | ❌ | ✅ |
 | db healthcheck | ❌ | ❌ | ✅ `pg_isready` |
 | restart | `unless-stopped` | `unless-stopped` | `always` |
 | `mosquitto.conf` mount path | `./deploy/config/...` | `../../mosquitto.conf` | `./mosquitto.conf` |
 
-Root and dev are local stacks (include Postgres); prod targets the VM. The dev
-file omits all secrets, so Direct Mode / Razorpay won't work there.
+Root and dev are local stacks (include Postgres). The prod file and
+`docker-compose.tls.yml` describe retired Google-era stacks and are kept for
+reference; production uses the relay compose file. The dev file omits all
+secrets, so Razorpay won't work there.
 
-### Deploy script — `deploy/scripts/deploy.ps1` (rewritten 2026-08-02 for the relay)
+### Deploying code: `deploy/scripts/deploy.ps1`
 
-Ships the **committed git HEAD** (not the working tree) and rebuilds images
-on-box:
+**Never build images on the server.** An on-server build once took the site down
+for 9.5 hours. `deploy.ps1` is a thin wrapper around the owner's deploy kit in
+`~/amphive-deploy-2026-10-20` (outside the repo), which layers changed files
+onto the images already running:
 
-1. **Preflight**: hard-gates the gcloud default project (other projects' work
-   can silently switch it); resolves the repo's newest migration id (what
-   `alembic_version` must equal afterwards); refuses to run if the VM is
-   missing its operator-managed `.env`/compose file.
-2. `git archive HEAD backend frontend` → tarball → `gcloud compute scp`.
-3. **Stage via swap** (extract to `.deploy_stage`, then `rm -rf backend
-   frontend && mv`): a corrupt tarball fails before the live tree is touched,
-   and local deletions/renames propagate (the 2026-07-13 stale-overlay lesson).
-4. Build `amphive_backend:latest` then `amphive_frontend:latest` sequentially
-   under `nohup` (survives SSH drops; 1 GB RAM can't take parallel builds) and
-   poll `~/build.log` for the result.
-5. `docker compose -f docker-compose.relay.yml up -d` — recreates only the
-   containers whose image changed; migrations auto-apply at backend startup.
-6. **Verify**: `/api/health`, `alembic_version` == the expected head,
-   backend restart count 0, and public `https://amphive.app/api/health` 200.
+- It ships a commit, not the working tree, so commit (and merge) first.
+- Backend: the changed `backend/` files are added as one layer on the running
+  image. Frontend: `dist/` is built on the PC and layered the same way.
+- It refuses changes to `backend/Dockerfile`, `backend/requirements*`,
+  `backend/migrations/versions/*`, `frontend/Dockerfile` and
+  `frontend/nginx.conf`. Those need an image built off the server, and for a
+  migration a written plan.
+- It checks for active charging sessions, tags the running image for rollback,
+  verifies the result and rolls back a hard failure.
+- It connects as `ubuntu@mqtt.amphive.app` with the pinned host keys.
+- It does not ship `.env`, `Caddyfile`, the compose file, broker files or the
+  host scripts, and it does not check the values in `.env`.
+  `deploy/scripts/sync_server_files.sh` is for the server-side files; see
+  [oracle_server.md](../deploy/docs/oracle_server.md).
 
-**What it deliberately does NOT ship:** the VM's `.env` (live secrets — DB,
-MQTT, Razorpay, SMTP, Google OAuth), the `Caddyfile`, and the mosquitto
-config/passwd/ACL under `config/` — those are operator-managed on the VM
-(first-time bootstrap: `deploy/relay/deploy-relay.sh`; per-gateway broker
-accounts: `add_gateway_user.ps1`). To add/rotate `.env` keys, append on the VM
-and `docker compose up -d backend`.
+Production code is `61b7113` (alembic `0056_ocpp_charge_points`). The backend
+kit needs the commit the server runs as its base. `deploy.ps1` reads it from the
+running image's label; when calling the kit directly, set `BASE_REF`.
+
+**Rollback.** `rollback_backend.sh <sha>` and `rollback_frontend.sh <sha>` in the
+kit folder (`--list` shows the tags). The move to Oracle copied only the running
+images, so do not expect the rollback tags named in section 7 to exist on the new
+server.
+
+**Rollback images and migrations.** The backend runs `alembic upgrade head` at
+startup and does not catch a failure, so an image built before a migration
+cannot boot on a database that has it. Before a migration deploy, build a
+rollback image from the code now running plus only the new migration files.
+
+### Next deploy: the Oracle follow-up batch (built 2026-12-23, not deployed)
+
+Run it from the laptop that has `~/.ssh/oci_amphive`, the Oracle CLI and the kit
+folder, after the batch is merged to `main` and CI is green. Do part 2 of
+[cloudflare_and_mail.md](../deploy/docs/cloudflare_and_mail.md) first (receiving support
+mail): the new privacy page says that address works. No migration. The
+backend restarts twice, about 20 seconds each. Do the steps in order: photos
+uploaded before step 4 would land inside the container and be lost.
+
+In Git Bash at the repo root, once per window:
+
+```bash
+SSHO=(-i ~/.ssh/oci_amphive -o IdentitiesOnly=yes -o UserKnownHostsFile=deploy/config/prod_known_hosts
+      -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
+```
+
+**1. Backup bucket and settings.** The script prints a `BACKUP_UPLOAD_URL=` line once.
+
+```bash
+bash deploy/scripts/setup_backup_bucket.sh
+tr -d '\r' < deploy/relay/ops.env.example | ssh "${SSHO[@]}" ubuntu@mqtt.amphive.app \
+  'umask 077; [ -e amphive-relay/ops.env ] || cat > amphive-relay/ops.env'
+ssh -t "${SSHO[@]}" ubuntu@mqtt.amphive.app nano amphive-relay/ops.env
+```
+
+In the editor, replace the empty `BACKUP_UPLOAD_URL=` line with the printed one and set
+`ALERT_TO` to an address you read.
+
+**2. Compare, change nothing yet.**
+
+```bash
+bash deploy/scripts/sync_server_files.sh
+```
+
+Expected differences: the compose file gains `name:`, `plug_photos` and `fw-nginx`; the
+Caddyfile gains `protocols h1 h2` and loses `mail.amphive.app`; the ops scripts and the
+crontab are new versions. If anything else differs, bring it into the repo first, because
+the server copy was never saved after the move. Check two things on the server:
+
+```bash
+cat ~/fw-nginx/nginx.conf; sudo docker inspect fw-nginx --format '{{json .Mounts}}'
+sudo ls "$(sudo docker volume inspect -f '{{.Mountpoint}}' amphive-relay_caddydata)/caddy/certificates/acme-v02.api.letsencrypt.org-directory/fw.amphive.app/"
+```
+
+`fw.amphive.app.crt` and `.key` must be there. If they are elsewhere, correct
+`deploy/relay/fw-nginx/nginx.conf` before going on.
+
+**3. Write the files:** `bash deploy/scripts/sync_server_files.sh --apply` (keeps dated copies,
+restarts nothing).
+
+**4. Switch the containers**, on the server:
+
+```bash
+cd ~/amphive-relay
+dc() { sudo docker compose -f docker-compose.relay.yml "$@"; }
+vol() { sudo docker volume inspect -f '{{.Mountpoint}}' "amphive-relay_$1"; }
+dc config -q
+sudo docker stop fw-nginx && sudo docker rename fw-nginx fw-nginx-manual
+dc up -d
+dc exec frontend nginx -s reload      # it keeps the old address of a recreated backend
+sudo chown 10001:10001 "$(vol plug_photos)" "$(vol firmware_images)"
+dc exec caddy caddy validate --config /etc/caddy/Caddyfile && dc exec caddy caddy reload --config /etc/caddy/Caddyfile
+dc ps; curl -sI https://fw.amphive.app:8443/amphive-gateway-2.10.0-direct.bin | head -1   # 200
+curl -s -o /dev/null --retry 8 --retry-delay 5 -w '%{http_code}\n' https://amphive.app/api/status   # 200
+```
+
+If the firmware address does not answer 200, go back:
+`dc rm -sf fw-nginx && sudo docker rename fw-nginx-manual fw-nginx && sudo docker start fw-nginx`.
+
+**5. Code**, in PowerShell on the laptop:
+
+```powershell
+.\deploy\scripts\deploy.ps1 -DryRun
+```
+
+It must refuse only `frontend/package-lock.json` (build tools and browser packages, not part
+of the backend image). Then:
+
+```powershell
+$env:ALLOW_NON_BACKEND_LOCK = "1"
+.\deploy\scripts\deploy.ps1
+```
+
+Rollback: `rollback_backend.sh <sha>` and `rollback_frontend.sh <sha>` in the kit folder. Both
+are safe at any time, the database does not change.
+
+**6. Backups and alerts.** On the server `./backup_db.sh; echo $?` (want 0), then the mail test
+and the laptop copy: steps 5 and 7 of [db_backup_restore.md](../deploy/docs/db_backup_restore.md).
+Run the **Uptime** workflow once from GitHub's Actions page.
+
+Once `backup_db.sh` has ended with 0, and by 2026-12-29 at the latest, delete the older dumps
+(the owner's yes first): the stop-gap ones in `~/backups` and the database dumps from the move
+in the home folder. Nothing removes them by itself, and the privacy page says copies on the
+server are kept for at most 30 days.
+
+**7. Check the features.** Upload a charger photo as a driver, approve it as host and open it.
+Upload the next firmware version in the admin console and update the gateway with it (2.10.0 is
+already registered, so it is refused).
+
+**8. Clean up after a few good days**, with the owner's yes: the container `fw-nginx-manual`
+and the folder `~/fw-nginx`.
+
+### Backups and alerts
+
+Since the move the only recorded backup is a nightly `pg_dump` on the server
+itself (21:00 UTC, newest 7 in `~/backups`). The 2026-12-23 batch (built, not
+deployed) adds database, config and photo archives with an off-server upload, a
+pull to the owner's laptop, freshness and host health mails, and an outside
+uptime check. Setup and restore:
+[db_backup_restore.md](../deploy/docs/db_backup_restore.md),
+[host_health_alerts.md](../deploy/docs/host_health_alerts.md). The server
+crontab is `deploy/relay/crontab`.
+
+### Cloudflare front door (`amphive.app`, `cpo.amphive.app`) (added 2026-09-28)
+
+`amphive.app` and `cpo.amphive.app` are still behind Cloudflare's free HTTP proxy
+(orange-cloud). It was added when the server was in the United States
+(`us-west1`, about 240 ms from India). **That reason is gone:** the server is now
+in Mumbai, and requests through Cloudflare (its edge in Marseille for the owner)
+take 0.52 to 0.76 s from India against about 0.09 s direct. Changing the proxy
+is a dashboard step for the owner, described in
+[cloudflare_and_mail.md](../deploy/docs/cloudflare_and_mail.md). `mqtt.amphive.app`
+and `fw.amphive.app` are **DNS-only** (grey-cloud): MQTT on 8883 cannot pass an
+HTTP proxy, and the gateway cannot download firmware through Cloudflare.
+
+**Caddy side (live):** the global `trusted_proxies` block now lists
+Cloudflare's published edge ranges instead of the old compose-private-network
+ranges, plus `client_ip_headers CF-Connecting-IP`, plus
+`header_up X-Forwarded-For {client_ip}` on every `reverse_proxy` block, see
+`deploy/relay/Caddyfile` (the live file) and `deploy/config/Caddyfile.example`
+(an annotated reference). Net effect: from a request that
+really came through Cloudflare, Caddy trusts `CF-Connecting-IP` only from
+those ranges and collapses the upstream X-Forwarded-For to that single
+vouched address (a spoofed XFF from the visitor is discarded); from a direct
+hit on the origin IP (bypassing Cloudflare, still possible, see below),
+`CF-Connecting-IP` is ignored and XFF falls back to the real peer. Either way
+Caddy still appends exactly one XFF hop and frontend-nginx appends the other,
+so `backend/services/rate_limit.py`'s `TRUSTED_PROXY_HOPS=2` needed **no
+change**, only its topology comments were updated to spell out the
+Cloudflare hop.
+
+**Cloudflare dashboard settings (free plan):**
+
+| Setting | Value | Why |
+|---|---|---|
+| SSL/TLS mode | Full (strict) | Origin already has valid Let's Encrypt certs via Caddy. |
+| Always Use HTTPS | OFF | Caddy already 308-redirects http→https itself; leaving CF's edge redirect off keeps Let's Encrypt HTTP-01 renewal on :80 flowing through CF to Caddy untouched, Full mode connects to origin with the visitor's scheme, and TLS-ALPN-01 can't work through the proxy. |
+| Rocket Loader | OFF | Rewrites HTML / injects scripts, conflicts with the strict CSP. |
+| Email Address Obfuscation | OFF | Same reason, rewrites HTML against the strict CSP. |
+| Bot Fight Mode | OFF | Can JS-challenge API/Socket.io clients. |
+| WebSockets | ON | Required for Socket.io. |
+| Caching | left at CF defaults | `/assets/*` are `public, max-age=31536000, immutable`; `index.html` is `no-cache`; every `/api` response already carries `Cache-Control: no-store` via `security_headers_middleware` in `backend/main.py`, so CSV exports (e.g. `/api/cpo/invoices.csv`) are never edge-cached despite `.csv` being a CF default-cached extension. |
+
+Cloudflare's IP ranges change rarely; refresh `trusted_proxies` from
+<https://www.cloudflare.com/ips-v4> and `/ips-v6` if they ever do.
+
+**Ports 80/443 are not locked to Cloudflare's ranges.** The server's address is
+public anyway (`mqtt` and `fw` point at it) and Caddy issues and renews the `fw`
+certificate over these ports. Caddy's trust model handles a direct hit correctly
+(see above). See [SECURITY.md](SECURITY.md#6-operational-notes) for the
+client-IP trust model write-up.
+
+### Service worker and instant open (added 2026-11-16)
+
+On the driver host (`amphive.app`, HTTPS, production build only) every visitor
+gets the service worker `frontend/public/sw.js`, registered by
+`frontend/src/utils/swControl.js` with `updateViaCache: 'none'`. It keeps the
+app shell (`index.html`) and the hashed `/assets/*` in Cache Storage, so a
+repeat open paints at once; the app then shows the user's last saved
+dashboard and session data from localStorage (`src/utils/snapshot.js`),
+dimmed and labelled "last saved" until each refresh succeeds. The CPO host
+never registers it, and a worker that finds itself on a `cpo.` host has no
+fetch handler. `/api/`, `/socket.io/`, `/auth/*`, `/reset-password`,
+`/verify-email`, `/login`, `/signup`, `/cpo`, `/admin`, legal pages, unknown
+paths and root files are never answered from the cache.
+
+**Update flow after a deploy.** No `sw.js` change is needed for an app
+deploy. Each open serves the cached shell and revalidates it in the
+background: the worker fetches the new `index.html` and its entry assets, and
+swaps the shell only once all of them are cached. A phone therefore normally
+runs the previous bundle for one open; this is not a guarantee (the browser
+can stop the worker before the swap finishes), so it is bounded instead by
+the 7-day rule (a shell older than 7 days is fetched network-first, with a
+3 s timeout, before falling back to the cache) and by the CACHE bump below. If the
+old bundle asks for a lazy chunk the deploy removed, the page drops the
+cached shell and reloads once onto the current app. Old assets are pruned one
+swap later, not in the same open. Rule this implies: **API changes must stay
+backward compatible for one release** (already true for open tabs).
+`frontend/nginx.conf` is unchanged by this feature, so a dist-only thin layer
+still deploys it.
+
+**Operator switches** (each one is a frontend redeploy; `sw.test.js` fails if
+the duplicated constants disagree):
+
+| Switch | Edit | Effect on everyone | Effect on push users |
+|---|---|---|---|
+| Force everyone onto the new shell (a breaking API change) | Bump `CACHE` in `sw.js` and `SHELL_CACHE_NAME` in `swControl.js` together (`amphive-shell-v2`) | Old shell cache dropped on the worker update; open pages reload once onto the new app | None |
+| Level 1, soft off | `SHELL_CACHE = false` in `sw.js` | Caches dropped, no fetch handler, worker stays registered; app opens as it did before this feature | None, push keeps working |
+| Level 2, kill | `KILL = true` in `sw.js` **and** `SW_KILL = true` in `swControl.js` | Caches dropped, no fetch handler, open pages reload once (sessionStorage-guarded, no loop), pages stop registering and unregister the worker wherever it carries no push subscription | They keep a registered, cache-less, fetch-less worker (the same as the push-only worker before this feature), so notifications still arrive. A hard unregister for push users is not provided. |
+
+Both levels work even if the shell logic is broken: the browser's worker
+update check fetches `/sw.js` outside the fetch handler, and
+`updateViaCache: 'none'` keeps it off the HTTP cache. Kill-switch reach is
+"next visit", not instant. To revert, flip the flags back and redeploy.
+
+**Post-deploy check.** `curl -sI https://amphive.app/sw.js`: expect
+`cf-cache-status` other than a stale `HIT` and an `ETag` that matches the
+origin. Cloudflare's Browser Cache TTL rewrites the browser-facing
+`Cache-Control` to `max-age=14400` (measured 2026-11-16), so do not expect
+`no-cache` in that header; the worker update check ignores it anyway because
+of `updateViaCache: 'none'` (set "Respect Existing Headers" in Cloudflare if
+you want the header to read correctly). `index.html` must stay
+`cf-cache-status: DYNAMIC`: never add a Cloudflare "Cache Everything" rule.
+
+**Known limits.**
+- iOS Safari wipes script-written storage (Cache Storage, localStorage)
+  after 7 days without use, and keeps service workers alive only briefly;
+  the page posts a `revalidate` message after load so the swap does not rely
+  only on the navigation event. A wiped phone just opens the slow way once.
+- Personal snapshots are uid-tagged, schema-versioned, expire after 7 days
+  and are cleared on logout, logout everywhere and any 401 (a per-device
+  logout from another device reaches this one as a 401). Cache Storage holds
+  only public shell and asset bytes.
+- Logout does not unsubscribe Web Push (pre-existing), so on a shared phone
+  the previous user's push notifications keep arriving until they turn push
+  off in Account or the subscription expires.
+
+### Backend dependency lockfile — `backend/requirements.lock.txt`
+
+`backend/Dockerfile` installs `backend/requirements.lock.txt`, a fully-pinned
+`pip freeze` snapshot — not `backend/requirements.txt` directly — so every
+image build resolves the exact same package versions instead of
+re-resolving `>=` ranges at build time. `requirements.txt` stays the
+human-edited source (loose pins + rationale comments); the lockfile is
+regenerated, never hand-edited:
+
+1. Update `backend/requirements.txt` as usual.
+2. `.venv/Scripts/python -m pip install -r backend/requirements.txt`
+3. `.venv/Scripts/python -m pip freeze` and copy the result into
+   `backend/requirements.lock.txt`, dropping anything that isn't part of
+   `requirements.txt`'s dependency closure — dev/test tooling (already
+   pinned/declared separately in `backend/requirements-dev.txt`) and any
+   stray local-only packages (browser automation, linters, etc.) that the
+   backend doesn't import at runtime.
+
+No version upgrades happen as a side effect of this regeneration — it only
+mirrors what's already resolved from `requirements.txt`.
+
+### One-time server bootstrap: `deploy/scripts/startup.sh`
+
+Installs Docker on a fresh Ubuntu server and enables it. Ports, swap, volumes and
+the rest of the host setup are in
+[oracle_server.md](../deploy/docs/oracle_server.md).
+
+### Helper scripts (`scripts/`)
+
+Windows helpers live in `scripts/` (moved there from the repo root on
+2026-07-02), deploy and operations scripts in `deploy/scripts/`. They reach the
+server over SSH; each file's header says how to run it.
+
+| Script | Action |
+|--------|--------|
+| `scripts/logs-remote-backend.bat` | Follow the backend log. |
+| `scripts/start-remote-servers.bat` | `docker compose up -d` on the server (no build). |
+| `scripts/restart-remote-servers.bat` | `docker compose restart`. |
+| `scripts/stop-remote-servers.bat` | `docker compose stop`: takes the whole service down and disconnects every gateway, but keeps the containers. Ask first. |
+| `scripts/start-vm.bat`, `scripts/stop-vm.bat` | Only say that the server is started and stopped in the Oracle Cloud console, and exit with an error. |
+| `scripts/setup_duckdns.sh` | **Retired 2026-07-20**, DuckDNS updater superseded by `amphive.app` (it committed a token, see [SECURITY.md](SECURITY.md)). |
+| `deploy/scripts/deploy.ps1` | Deploy code through the thin kit (above). |
+| `deploy/scripts/vm_target.ps1` | Server address and SSH options shared by the PowerShell scripts. |
+| `deploy/scripts/sync_server_files.sh` | Server-side files, which the kit does not ship. |
+| `deploy/scripts/add_gateway_user.ps1` | Create or reset one gateway's broker account. |
+| `deploy/scripts/publish_firmware.ps1` | Publish a built, signed firmware image. |
+| `deploy/scripts/pull_backup.ps1` | Copy the newest backup set to the laptop. |
+
+### Database Seeding
+
+To populate the database with development/test data (sample tenants, CPOs, drivers, gateways, plugs, completed charging sessions, and ledger transaction logs), you can run the database seed script:
+
+- **Run locally (requires dependencies and database running):**
+  ```bash
+  python backend/seed.py
+  ```
+
+- **Run in Docker Compose development environment:**
+  ```bash
+  docker exec -it amphive-backend-dev python seed.py
+  ```
+
+Once completed, the database will be populated with default test accounts (all using the password `password123`):
+- **Admin**: `admin@amphive.com`
+- **CPO 1 (VoltNetwork)**: `cpo@voltnetwork.com`
+- **CPO 2 (GreenCharge)**: `cpo@greencharge.com`
+- **Driver 1**: `driver1@gmail.com`
+- **Driver 2**: `driver2@gmail.com`
+
+---
+
+## 2. MQTT broker config (`deploy/config/mosquitto.conf`)
+
+Two listeners, both authenticated (`allow_anonymous false` + passwd file) and
+topic-ACL'd (per-gateway accounts are scoped to `amphive/gateways/<id>/#`):
+
+- **8883 (TLS, public)**, the primary **direct-MQTT** path: gateways/agents dial
+  outbound `mqtts://mqtt.amphive.app:8883` (DNS name, un-pinned from the raw
+  VM IP as of fw 2.3.0) and validate the broker cert against the embedded
+  AmpHive CA (the broker cert carries an `mqtt.amphive.app` DNS SAN). The certs
+  are in `config/mqtt-certs/` in the stack folder, copied unchanged in the move.
+- **1883 (plaintext)**: backend over the internal Docker network only; **not
+  host-published** as of 2026-07-20 (see [SECURITY.md](SECURITY.md)).
+
+The passwd and ACL files live under `config/` on the server and are not shipped
+by a deploy; per-gateway accounts are added with
+`deploy/scripts/add_gateway_user.ps1`. Full history and verification in
+[SECURITY.md §3](SECURITY.md).
+
+## 3. Direct-Mode WireGuard tunnel (RETIRED — removed 2026-08-02)
+
+The pre-ESP32 "Direct Mode" (backend drives the Tapo plug over a WireGuard
+tunnel to the home PC) was removed in the 2026-08-02 legacy purge along with
+`backend/services/tapo_direct.py`, `backend/routers/direct.py`, and
+`tools/relay_server.py`. `deploy/config/amphive_tunnel.conf` remains only as a
+historical reference (its keys were rotated dead long ago — see
+[SECURITY.md](SECURITY.md)); the retired runbooks live in `deploy/docs/`.
+
+## 4. `tools/` (bench/dev helpers, run on the dev box)
+
+| Script | Purpose |
+|--------|---------|
+| `fake_plug.py` | Hardware-free ESP32-gateway simulator (v2) speaking the full current MQTT contract — retained multi-plug roster (`.../config`), ON/OFF/SET_INTERVAL/SET_LIMITS, `/logs` WARN+ forwarding, configurable ramp/jitter load per plug. Also deployable as the `amphive-fake-plug` container on the VM, which is **kept stopped** and started only for a test (see [TESTING.md](TESTING.md)). |
+| `gateway_provision/` | USB alternative to the setup portal: `provision_nvs.py` builds a gateway's NVS settings (Wi-Fi, Tapo account, broker password, setup code) with ESP-IDF's tools, verifies them, optionally writes them with esptool, and never prints a secret. **Writing replaces the whole NVS partition and reboots the gateway, so never use it during a charging session.** See [`tools/gateway_provision/README.md`](../tools/gateway_provision/README.md) and `deploy/docs/gateway_provisioning.md`. |
+| `p110_sim/` | P110 **network-protocol** emulator (KLAP v2, real crypto) — emulates N plugs so a **real** ESP32 gateway can be multi-plug bench-tested without owning that many P110s. Different layer than `fake_plug.py` (which fakes the whole gateway over MQTT and never touches real firmware); see `tools/p110_sim/README.md`. |
+| `local_tapo_test.py` | LAN Tapo connection self-test (info → on → 3 s → off). |
+| `turn_on.py` / `turn_off.py` | Minimal manual on/off against a LAN plug. |
+| `klap_probe.py` / `read_serial.py` | Tapo KLAP protocol probe / ESP32 serial monitor. |
+| `flasher/` | Standalone packaged tool (not a bench script) — a onefile Windows EXE that detects a plugged-in gateway board and flashes a prebuilt firmware image, for non-technical users. See [`tools/flasher/README.md`](../tools/flasher/README.md) and [FIRMWARE.md](FIRMWARE.md). Own `requirements.txt`, deliberately not part of the backend's dependency set. |
+
+Tapo credentials come from `TAPO_EMAIL`/`TAPO_PASSWORD` env vars — never
+hardcoded.
+
+## 5. Kubernetes manifests (`deploy/k8s/`, RETIRED)
+
+**Retired 2026-07-07 (TD#15)** — kept as unmaintained reference only;
+`deploy/k8s/README.md` carries the banner. Known divergence from prod at
+retirement time (namespace `amphive`, all Deployments `replicas: 1`):
+- In-cluster **Postgres** (PVC) instead of Cloud SQL.
+- Backend/frontend pull Docker Hub images `sarthak195/amphive-*:latest` instead
+  of building from source — these may be stale/unpublished.
+- A full **Headscale** Deployment + ConfigMap (`server_url:
+  http://amphive.duckdns.org:8080`, embedded DERP region 999, MagicDNS
+  `amphive.mesh`, prefix `100.64.0.0/10`).
+- Backend Deployment omits `JWT_SECRET_KEY` / Razorpay / Tapo env, so
+  auth/payments/direct-mode would be unconfigured on K8s.
+- No resource limits/requests; STUN/DERP ports not exposed via a Service.
+
+## 6. Runbooks (`deploy/docs/`)
+
+| File | Covers |
+|------|--------|
+| `oracle_server.md` | The production server: access, layout, host setup |
+| `cloudflare_and_mail.md` | Cloudflare proxy and `@amphive.app` mail on the current server |
+| `db_backup_restore.md` | Backups: setup, restore, restore test |
+| `host_health_alerts.md` | Host cron alerter for memory, disk and the backend's health |
+| `gateway_provisioning.md`, `preflashed_unit_runbook.md` | Provisioning gateways |
+| `ota_image_publishing.md` | Publishing firmware images |
+| `plug_photo_publishing.md` | Charger photo storage |
+| `mosquitto_log_rotation.md` | Broker log rotation |
+| `new_device_setup.md` | Setting up a new dev workstation |
+| `mail_server.md` | The self-hosted mail server |
+| `web_tls_rollout.md`, `gcp_migration_runbook.md`, `relay_consolidation_runbook.md`, `mqtt_dns_rollout.md`, `phase2_walkthrough.md`, `wireguard_tunnel_setup.md` | History: servers that no longer exist |
+
+---
+
+## 7. Records of past deploys (Google server)
+
+**Everything in this section describes the Google server** (`amphive-relay`,
+deleted 2026-11-29). Its commands, addresses, zones, host paths and rollback tags
+do not work on today's server.
 
 **Rolling back across `0042_revoked_sessions` (per-device logout,
 2026-11-15).** An image rollback keeps the table but pre-feature code ignores
@@ -111,14 +516,12 @@ affected users (they are signed out on every device). The migration's
 `downgrade()` runs the same statement before dropping the table. Details in
 [SECURITY.md](SECURITY.md) §2.
 
-**Total time:** ~10–15 min, dominated by the on-box image builds (mostly
-cache-hits when only a few files changed). **DNS:** `amphive.app` (driver),
-`cpo.amphive.app` (CPO portal), `mqtt.amphive.app` (direct-MQTT broker) and
-`mail.amphive.app` (self-hosted mail) are records at the registrar (name.com)
-pointing at the relay VM. DuckDNS is retired. **Since 2026-09-28** Cloudflare's
-nameservers (`harlee`/`ridge.ns.cloudflare.com`) answer for the zone (see
-below), the records are unchanged; the domain is still registered at
-name.com, whose old DNS records were left in place as the rollback.
+**Status 2026-09-28:** LIVE. Caddy config applied on the VM and the
+nameservers cut over to Cloudflare the same day; end-to-end verification
+(edge TLS, caching, Socket.io, real client IP at nginx, mqtt/mail direct) is
+recorded in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md). On a fresh
+zone the Universal SSL edge certificate lags activation by a few minutes:
+HTTPS handshakes fail (TLS alert 40) until it lands.
 
 ### Non-root containers (infra deploy runbook, written 2026-11-16, DEPLOYED 2026-11-16)
 
@@ -238,130 +641,6 @@ image, so it also runs as 10001 once restarted: its bind-mounted
 `fake_plug.py` must be world-readable (mode 644). The agent image (not run on
 the VM) needs an existing `/state` volume chowned once:
 `docker run --rm -v <vol>:/state alpine chown -R 10001:10001 /state`.
-
-### Cloudflare front door (`amphive.app`, `cpo.amphive.app`) (added 2026-09-28)
-
-`amphive.app` and `cpo.amphive.app` sit behind Cloudflare's free HTTP proxy
-(orange-cloud) to cut latency for Indian visitors, the origin is a
-`us-west1` `e2-micro`, ~240 ms RTT to India, and Cloudflare's edge terminates
-the TLS handshake close to the visitor instead. `mqtt.amphive.app` and
-`mail.amphive.app` stay **DNS-only** (grey-cloud): MQTT on 8883 and SMTP/IMAP
-cannot pass through Cloudflare's HTTP-only proxy, so those two records keep
-resolving straight to the relay VM's IP.
-
-**Caddy side (live):** the global `trusted_proxies` block now lists
-Cloudflare's published edge ranges instead of the old compose-private-network
-ranges, plus `client_ip_headers CF-Connecting-IP`, plus
-`header_up X-Forwarded-For {client_ip}` on every `reverse_proxy` block, see
-`deploy/config/Caddyfile.example` for the annotated reference and
-`deploy/relay/deploy-relay.sh` for the starter-Caddyfile generator (both
-updated 2026-09-28; the live Caddyfile on the VM was hand-edited to match and
-verified with `caddy validate` + reload). Net effect: from a request that
-really came through Cloudflare, Caddy trusts `CF-Connecting-IP` only from
-those ranges and collapses the upstream X-Forwarded-For to that single
-vouched address (a spoofed XFF from the visitor is discarded); from a direct
-hit on the origin IP (bypassing Cloudflare, still possible, see below),
-`CF-Connecting-IP` is ignored and XFF falls back to the real peer. Either way
-Caddy still appends exactly one XFF hop and frontend-nginx appends the other,
-so `backend/services/rate_limit.py`'s `TRUSTED_PROXY_HOPS=2` needed **no
-change**, only its topology comments were updated to spell out the
-Cloudflare hop.
-
-**Cloudflare dashboard settings (free plan):**
-
-| Setting | Value | Why |
-|---|---|---|
-| SSL/TLS mode | Full (strict) | Origin already has valid Let's Encrypt certs via Caddy. |
-| Always Use HTTPS | OFF | Caddy already 308-redirects http→https itself; leaving CF's edge redirect off keeps Let's Encrypt HTTP-01 renewal on :80 flowing through CF to Caddy untouched, Full mode connects to origin with the visitor's scheme, and TLS-ALPN-01 can't work through the proxy. |
-| Rocket Loader | OFF | Rewrites HTML / injects scripts, conflicts with the strict CSP. |
-| Email Address Obfuscation | OFF | Same reason, rewrites HTML against the strict CSP. |
-| Bot Fight Mode | OFF | Can JS-challenge API/Socket.io clients. |
-| WebSockets | ON | Required for Socket.io. |
-| Caching | left at CF defaults | `/assets/*` are `public, max-age=31536000, immutable`; `index.html` is `no-cache`; every `/api` response already carries `Cache-Control: no-store` via `security_headers_middleware` in `backend/main.py`, so CSV exports (e.g. `/api/cpo/invoices.csv`) are never edge-cached despite `.csv` being a CF default-cached extension. |
-
-Cloudflare's IP ranges change rarely; refresh `trusted_proxies` from
-<https://www.cloudflare.com/ips-v4> and `/ips-v6` if they ever do.
-
-**Deliberately not done:** the GCP firewall was **not** locked to Cloudflare's
-ranges on 80/443, the origin IP stays publicly reachable directly, because
-`mail.amphive.app` is grey-cloud and its Let's Encrypt certificate issuance
-needs :80 reachable directly (not routed through Cloudflare). Caddy's trust
-model handles a direct hit correctly either way (see above), so this is a
-deliberate trade rather than an oversight. See
-[SECURITY.md](SECURITY.md#6-operational-notes) for the client-IP trust model
-write-up.
-
-**Status 2026-09-28:** LIVE. Caddy config applied on the VM and the
-nameservers cut over to Cloudflare the same day; end-to-end verification
-(edge TLS, caching, Socket.io, real client IP at nginx, mqtt/mail direct) is
-recorded in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md). On a fresh
-zone the Universal SSL edge certificate lags activation by a few minutes:
-HTTPS handshakes fail (TLS alert 40) until it lands.
-
-### Service worker and instant open (added 2026-11-16)
-
-On the driver host (`amphive.app`, HTTPS, production build only) every visitor
-gets the service worker `frontend/public/sw.js`, registered by
-`frontend/src/utils/swControl.js` with `updateViaCache: 'none'`. It keeps the
-app shell (`index.html`) and the hashed `/assets/*` in Cache Storage, so a
-repeat open paints at once; the app then shows the user's last saved
-dashboard and session data from localStorage (`src/utils/snapshot.js`),
-dimmed and labelled "last saved" until each refresh succeeds. The CPO host
-never registers it, and a worker that finds itself on a `cpo.` host has no
-fetch handler. `/api/`, `/socket.io/`, `/auth/*`, `/reset-password`,
-`/verify-email`, `/login`, `/signup`, `/cpo`, `/admin`, legal pages, unknown
-paths and root files are never answered from the cache.
-
-**Update flow after a deploy.** No `sw.js` change is needed for an app
-deploy. Each open serves the cached shell and revalidates it in the
-background: the worker fetches the new `index.html` and its entry assets, and
-swaps the shell only once all of them are cached. A phone therefore normally
-runs the previous bundle for one open; this is not a guarantee (the browser
-can stop the worker before the swap finishes), so it is bounded instead by
-the 7-day rule (a shell older than 7 days is fetched network-first, with a
-3 s timeout, before falling back to the cache) and by the CACHE bump below. If the
-old bundle asks for a lazy chunk the deploy removed, the page drops the
-cached shell and reloads once onto the current app. Old assets are pruned one
-swap later, not in the same open. Rule this implies: **API changes must stay
-backward compatible for one release** (already true for open tabs).
-`frontend/nginx.conf` is unchanged by this feature, so a dist-only thin layer
-still deploys it.
-
-**Operator switches** (each one is a frontend redeploy; `sw.test.js` fails if
-the duplicated constants disagree):
-
-| Switch | Edit | Effect on everyone | Effect on push users |
-|---|---|---|---|
-| Force everyone onto the new shell (a breaking API change) | Bump `CACHE` in `sw.js` and `SHELL_CACHE_NAME` in `swControl.js` together (`amphive-shell-v2`) | Old shell cache dropped on the worker update; open pages reload once onto the new app | None |
-| Level 1, soft off | `SHELL_CACHE = false` in `sw.js` | Caches dropped, no fetch handler, worker stays registered; app opens as it did before this feature | None, push keeps working |
-| Level 2, kill | `KILL = true` in `sw.js` **and** `SW_KILL = true` in `swControl.js` | Caches dropped, no fetch handler, open pages reload once (sessionStorage-guarded, no loop), pages stop registering and unregister the worker wherever it carries no push subscription | They keep a registered, cache-less, fetch-less worker (the same as the push-only worker before this feature), so notifications still arrive. A hard unregister for push users is not provided. |
-
-Both levels work even if the shell logic is broken: the browser's worker
-update check fetches `/sw.js` outside the fetch handler, and
-`updateViaCache: 'none'` keeps it off the HTTP cache. Kill-switch reach is
-"next visit", not instant. To revert, flip the flags back and redeploy.
-
-**Post-deploy check.** `curl -sI https://amphive.app/sw.js`: expect
-`cf-cache-status` other than a stale `HIT` and an `ETag` that matches the
-origin. Cloudflare's Browser Cache TTL rewrites the browser-facing
-`Cache-Control` to `max-age=14400` (measured 2026-11-16), so do not expect
-`no-cache` in that header; the worker update check ignores it anyway because
-of `updateViaCache: 'none'` (set "Respect Existing Headers" in Cloudflare if
-you want the header to read correctly). `index.html` must stay
-`cf-cache-status: DYNAMIC`: never add a Cloudflare "Cache Everything" rule.
-
-**Known limits.**
-- iOS Safari wipes script-written storage (Cache Storage, localStorage)
-  after 7 days without use, and keeps service workers alive only briefly;
-  the page posts a `revalidate` message after load so the swap does not rely
-  only on the navigation event. A wiped phone just opens the slow way once.
-- Personal snapshots are uid-tagged, schema-versioned, expire after 7 days
-  and are cleared on logout, logout everywhere and any 401 (a per-device
-  logout from another device reaches this one as a 401). Cache Storage holds
-  only public shell and asset bytes.
-- Logout does not unsubscribe Web Push (pre-existing), so on a shared phone
-  the previous user's push notifications keep arriving until they turn push
-  off in Account or the subscription expires.
 
 ### Memory and disk on the 1 GB VM (measured 2026-11-16)
 
@@ -655,137 +934,3 @@ It is a **migration deploy**: the backend boot runs `alembic upgrade head` throu
 - **Live checks.** The GET smoke passed (all 200, driver and CPO). A member-price `PUT` to a missing group with an empty body, an extra key or a misspelled key answers 422 (body validation, nothing read or written); a valid null answers 404. Soak 3 min 40 s, at least three 60 s reaper ticks (the routine materialize sweep runs inside them): 0 tracebacks, 0 lock or deadlock errors, 0 5xx, 0 restarts.
 
 *Rollback:* backend `./rollback_backend.sh 61b7113` (tag `pre-61b7113`, the `d921ccd` image, boots on 0056), frontend `./rollback_frontend.sh 61b7113` (the `d921ccd` dist). No data-shape change, so either rollback is safe at any time.
-
-### Backend dependency lockfile — `backend/requirements.lock.txt`
-
-`backend/Dockerfile` installs `backend/requirements.lock.txt`, a fully-pinned
-`pip freeze` snapshot — not `backend/requirements.txt` directly — so every
-`--build` above resolves the exact same package versions instead of
-re-resolving `>=` ranges at build time. `requirements.txt` stays the
-human-edited source (loose pins + rationale comments); the lockfile is
-regenerated, never hand-edited:
-
-1. Update `backend/requirements.txt` as usual.
-2. `.venv/Scripts/python -m pip install -r backend/requirements.txt`
-3. `.venv/Scripts/python -m pip freeze` and copy the result into
-   `backend/requirements.lock.txt`, dropping anything that isn't part of
-   `requirements.txt`'s dependency closure — dev/test tooling (already
-   pinned/declared separately in `backend/requirements-dev.txt`) and any
-   stray local-only packages (browser automation, linters, etc.) that the
-   backend doesn't import at runtime.
-
-No version upgrades happen as a side effect of this regeneration — it only
-mirrors what's already resolved from `requirements.txt`.
-
-### One-time VM bootstrap — `deploy/scripts/startup.sh`
-
-`apt-get install docker.io docker-compose`, enable+start Docker. Nothing else
-(no firewall, no WireGuard — those are manual / runbook steps).
-
-### Helper scripts (`scripts/`)
-
-Windows helper scripts live in `scripts/` (moved there from the repo root on
-2026-07-02). Each is self-contained and invokes `gcloud` directly, so they can be
-run from anywhere.
-
-| Script | Action |
-|--------|--------|
-| `scripts/start-vm.bat` | Start VM only (`gcloud compute instances start`). All 4 containers auto-start via `restart: always`. **No Cloud SQL, no IP rewrite needed.** |
-| `scripts/stop-vm.bat` | Stop VM only (`gcloud compute instances stop`). All containers stop gracefully. DB data persists in Docker volume. |
-| `scripts/start-remote-servers.bat` | SSH `docker-compose up -d` only (no rebuild). |
-| `scripts/stop-remote-servers.bat` | SSH `docker-compose down`. |
-| `scripts/restart-remote-servers.bat` | SSH `docker-compose restart`. |
-| `scripts/logs-remote-backend.bat` | SSH `docker logs -f amphive-backend`. |
-| `scripts/setup_duckdns.sh` | **Retired 2026-07-20** — DuckDNS dynamic-DNS updater, superseded by the real `amphive.app` domain (⚠ commits a live token — see [SECURITY.md](SECURITY.md)). |
-
-### Database Seeding
-
-To populate the database with development/test data (sample tenants, CPOs, drivers, gateways, plugs, completed charging sessions, and ledger transaction logs), you can run the database seed script:
-
-- **Run locally (requires dependencies and database running):**
-  ```bash
-  python backend/seed.py
-  ```
-
-- **Run in Docker Compose development environment:**
-  ```bash
-  docker exec -it amphive-backend-dev python seed.py
-  ```
-
-Once completed, the database will be populated with default test accounts (all using the password `password123`):
-- **Admin**: `admin@amphive.com`
-- **CPO 1 (VoltNetwork)**: `cpo@voltnetwork.com`
-- **CPO 2 (GreenCharge)**: `cpo@greencharge.com`
-- **Driver 1**: `driver1@gmail.com`
-- **Driver 2**: `driver2@gmail.com`
-
----
-
-## 2. MQTT broker config (`deploy/config/mosquitto.conf`)
-
-Two listeners, both authenticated (`allow_anonymous false` + passwd file) and
-topic-ACL'd (per-gateway accounts are scoped to `amphive/gateways/<id>/#`):
-
-- **8883 (TLS, public)** — the primary **direct-MQTT** path: gateways/agents dial
-  outbound `mqtts://mqtt.amphive.app:8883` (DNS name, un-pinned from the raw
-  VM IP as of fw 2.3.0) and validate the broker cert against the embedded
-  AmpHive CA (the broker cert carries an `mqtt.amphive.app` DNS SAN). Certs
-  live in `~/amphive/mqtt-certs` (shipped by `deploy.ps1`).
-- **1883 (plaintext)** — backend over the internal Docker network only; **not
-  host-published** as of 2026-07-20 (no overlay/VPN network exists to bind it
-  to either — see [SECURITY.md](SECURITY.md)).
-
-The passwd and ACL files are generated on the VM by `deploy.ps1`; per-gateway
-accounts are added with `deploy/scripts/add_gateway_user.ps1`. Full history and
-verification in [SECURITY.md §3](SECURITY.md).
-
-## 3. Direct-Mode WireGuard tunnel (RETIRED — removed 2026-08-02)
-
-The pre-ESP32 "Direct Mode" (backend drives the Tapo plug over a WireGuard
-tunnel to the home PC) was removed in the 2026-08-02 legacy purge along with
-`backend/services/tapo_direct.py`, `backend/routers/direct.py`, and
-`tools/relay_server.py`. `deploy/config/amphive_tunnel.conf` remains only as a
-historical reference (its keys were rotated dead long ago — see
-[SECURITY.md](SECURITY.md)); the retired runbooks live in `deploy/docs/`.
-
-## 4. `tools/` (bench/dev helpers, run on the dev box)
-
-| Script | Purpose |
-|--------|---------|
-| `fake_plug.py` | Hardware-free ESP32-gateway simulator (v2) speaking the full current MQTT contract — retained multi-plug roster (`.../config`), ON/OFF/SET_INTERVAL/SET_LIMITS, `/logs` WARN+ forwarding, configurable ramp/jitter load per plug. Also deployable as the `amphive-fake-plug` container on the VM, which is **kept stopped** and started only for a test (see [TESTING.md](TESTING.md)). |
-| `gateway_provision/` | USB alternative to the setup portal: `provision_nvs.py` builds a gateway's NVS settings (Wi-Fi, Tapo account, broker password, setup code) with ESP-IDF's tools, verifies them, optionally writes them with esptool, and never prints a secret. **Writing replaces the whole NVS partition and reboots the gateway, so never use it during a charging session.** See [`tools/gateway_provision/README.md`](../tools/gateway_provision/README.md) and `deploy/docs/gateway_provisioning.md`. |
-| `p110_sim/` | P110 **network-protocol** emulator (KLAP v2, real crypto) — emulates N plugs so a **real** ESP32 gateway can be multi-plug bench-tested without owning that many P110s. Different layer than `fake_plug.py` (which fakes the whole gateway over MQTT and never touches real firmware); see `tools/p110_sim/README.md`. |
-| `local_tapo_test.py` | LAN Tapo connection self-test (info → on → 3 s → off). |
-| `turn_on.py` / `turn_off.py` | Minimal manual on/off against a LAN plug. |
-| `klap_probe.py` / `read_serial.py` | Tapo KLAP protocol probe / ESP32 serial monitor. |
-| `flasher/` | Standalone packaged tool (not a bench script) — a onefile Windows EXE that detects a plugged-in gateway board and flashes a prebuilt firmware image, for non-technical users. See [`tools/flasher/README.md`](../tools/flasher/README.md) and [FIRMWARE.md](FIRMWARE.md). Own `requirements.txt`, deliberately not part of the backend's dependency set. |
-
-Tapo credentials come from `TAPO_EMAIL`/`TAPO_PASSWORD` env vars — never
-hardcoded.
-
-## 5. Kubernetes manifests (`deploy/k8s/`, RETIRED)
-
-**Retired 2026-07-07 (TD#15)** — kept as unmaintained reference only;
-`deploy/k8s/README.md` carries the banner. Known divergence from prod at
-retirement time (namespace `amphive`, all Deployments `replicas: 1`):
-- In-cluster **Postgres** (PVC) instead of Cloud SQL.
-- Backend/frontend pull Docker Hub images `sarthak195/amphive-*:latest` instead
-  of building from source — these may be stale/unpublished.
-- A full **Headscale** Deployment + ConfigMap (`server_url:
-  http://amphive.duckdns.org:8080`, embedded DERP region 999, MagicDNS
-  `amphive.mesh`, prefix `100.64.0.0/10`).
-- Backend Deployment omits `JWT_SECRET_KEY` / Razorpay / Tapo env, so
-  auth/payments/direct-mode would be unconfigured on K8s.
-- No resource limits/requests; STUN/DERP ports not exposed via a Service.
-
-## 6. Runbooks (`deploy/docs/`)
-
-| File | Covers |
-|------|--------|
-| `web_tls_rollout.md` | Caddy HTTPS front door — rollout, verification, rollback |
-| `db_backup_restore.md` | Nightly DB/config backups + disk snapshots — setup, restore, restore test |
-| `host_health_alerts.md` | Host cron alerter for memory, disk and `/api/health` (F5, 2026-11-17, installed 2026-11-19) |
-| `new_device_setup.md` | Setting up a new dev workstation |
-| `gcp_migration_runbook.md` | Full AWS EC2 → GCP, then region migration log |
-| `wireguard_tunnel_setup.md` | Direct-Mode WireGuard setup — **retired** (Path B is gone; kept as historical reference) |
-| `phase2_walkthrough.md` | Phase-2 work log |

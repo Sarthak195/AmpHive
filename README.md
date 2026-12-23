@@ -52,7 +52,7 @@ the code actually does today, verified against source. Start at
 | [Dependencies](docs/DEPENDENCIES.md) | Import graphs, packages, high-impact files |
 | [MQTT Contract](docs/MQTT_CONTRACT.md) | Backend ↔ gateway topic/payload contract |
 | [Firmware](docs/FIRMWARE.md) | ESP32 firmware + direct MQTT client |
-| [Deployment](docs/DEPLOYMENT.md) | GCP VM + Docker Compose, scripts, K8s |
+| [Deployment](docs/DEPLOYMENT.md) | Oracle Cloud server + Docker Compose, deploys, scripts |
 | [Implementation Status](docs/IMPLEMENTATION_STATUS.md) | Works / stub / aspirational + discrepancies |
 | [Security](docs/SECURITY.md) | Open gaps, committed secrets, remediation |
 | [Home Assistant](docs/HOME_ASSISTANT.md) | Read-only meter for Home Assistant and evcc |
@@ -108,7 +108,8 @@ npx vitest run   # test suite
 
 > **This repo does not run the full application stack (backend + PostgreSQL +
 > MQTT broker) or a database locally.** The shared, canonical environment is
-> the GCP VM, operated via `deploy/scripts/deploy.ps1`. See
+> the production server on Oracle Cloud, deployed with
+> `deploy/scripts/deploy.ps1`. See
 > [AGENTS.md](AGENTS.md) for the full rule and the reasoning behind it. The
 > `docker compose up` flow below is kept for optional full-stack exploration,
 > but day-to-day development, tests, and CI all work from the commands above.
@@ -167,27 +168,30 @@ The FastAPI backend exposes **86 REST endpoints** across 10 routers. Full detail
 |-------|------------|
 | Frontend | React 19, Vite 8, React Router 6, Leaflet map, Recharts, hand-written CSS |
 | Backend | Python 3.11, FastAPI, Uvicorn, SQLAlchemy 2.0 (async), Pydantic |
-| Database | PostgreSQL 15 (Docker container on the VM — no Cloud SQL) |
+| Database | PostgreSQL 15 (Docker container on the VM, no managed database) |
 | Messaging | Eclipse Mosquitto 2.0 (MQTT), direct TLS on `:8883` |
-| Reverse proxy / TLS | Caddy (HTTPS on `amphive.app` / `cpo.amphive.app`) |
+| Reverse proxy / TLS | Caddy (HTTPS on `amphive.app` / `cpo.amphive.app`); nginx on `:8443` for firmware downloads |
 | Firmware | ESP-IDF v5.x (C), FreeRTOS, direct MQTT client (no VPN/overlay) |
-| Cloud | Google Cloud Platform (Compute Engine `e2-standard-2`, static IP, `asia-south1`) |
+| Cloud | Oracle Cloud Always Free (one 1 GB x86 VM in Mumbai, `ap-mumbai-1`), Cloudflare in front of the web hostnames |
 
 ---
 
 ## Production deployment
 
-Live on GCP (`asia-south1`, Mumbai), reached via **`amphive.app`** (driver app)
-and **`cpo.amphive.app`** (CPO operator portal) over HTTPS through Caddy. The
-backend on `:8000` is firewalled to the VM only; MQTT is TLS-only on `:8883`
-(plaintext `:1883` is not host-published). Ship updates with:
+Live on an Oracle Cloud Always Free server in Mumbai, reached via
+**`amphive.app`** (driver app) and **`cpo.amphive.app`** (CPO operator portal)
+over HTTPS through Cloudflare and Caddy. Gateways connect to
+`mqtt.amphive.app:8883` (TLS only, plaintext `:1883` is not host-published) and
+download firmware from `fw.amphive.app:8443`. The backend's `:8000` is bound to
+the server itself. Ship committed code with:
 
 ```powershell
 .\deploy\scripts\deploy.ps1
 ```
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and the runbooks in
-[`deploy/docs/`](deploy/docs/) (new-device setup, GCP migration, gateway
+No image is built on the server. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md),
+[deploy/docs/oracle_server.md](deploy/docs/oracle_server.md) and the other
+runbooks in [`deploy/docs/`](deploy/docs/) (new-device setup, gateway
 provisioning, and more).
 
 ---

@@ -1,54 +1,33 @@
-# OTA image publishing — signed firmware on the public HTTPS bucket
+# OTA image publishing: signed firmware from the server, port 8443
 
 *Runbook for shipping gateway firmware over the direct-MQTT path. Canonical
-background: [docs/FIRMWARE.md](../../docs/FIRMWARE.md) §6–§8,
+background: [docs/FIRMWARE.md](../../docs/FIRMWARE.md) §6 to §8,
 [docs/SECURITY.md](../../docs/SECURITY.md) §3.*
 
-> **2026-08-04: this runbook is now the FALLBACK path.** The primary publish
-> flow is the admin portal's upload widget (Admin → Firmware Releases →
-> Upload image): it takes the signed `build/amphive-gateway.bin`, validates
-> the ESP image header, reads the version out of the embedded app
-> descriptor, **publishes the image straight to `gs://amphive-fw-2` (keyless,
-> via the VM's own compute service account — no key file, no `gcloud`), and
-> auto-registers the bucket URL.** See docs/FIRMWARE.md §7 and
-> `backend/services/firmware_publish.py`. The manual `gcloud storage cp` flow
-> below still works (release rows store full URLs) and remains useful when the
-> backend is unreachable or for pre-registry images.
->
-> **Why the upload endpoint publishes to GCS (not self-host):** the earlier
-> cut self-hosted the image on the backend and served it from
-> `GET /api/firmware/images/{file}`. Real devices could not finish that
-> download (the ESP32 TLS stream breaks mid-way) and the uploaded file was
-> non-persistent (`deploy.ps1` doesn't ship the `firmware_images` volume), so
-> it vanished on redeploy. Every historically-successful OTA fetched from
-> `gs://amphive-fw-2`, so uploads now go there. That legacy GET endpoint is
-> retained only for back-compat with any release row still pointing at a
-> self-hosted URL.
->
-> **INFRA PREREQUISITE (apply once, BEFORE deploying the upload feature):** the
-> compute service account needs `roles/storage.objectCreator` on
-> `gs://amphive-fw-2`. Today it only holds that on `gs://amphive-db-backups-2`
-> (used by `backup_db.sh`); the VM's `devstorage.read_write` access scope is
-> already set. Grant it:
->
-> ```bash
-> gcloud storage buckets add-iam-policy-binding gs://amphive-fw-2 \
->     --member=serviceAccount:626015685685-compute@developer.gserviceaccount.com \
->     --role=roles/storage.objectCreator
-> ```
->
-> Without this the upload endpoint returns **502 "Failed to publish firmware
-> image to the storage bucket"** (the GCS POST 403s). The bucket name is
-> overridable via the `FIRMWARE_GCS_BUCKET` env var (code default `amphive-fw`; prod sets `amphive-fw-2`).
+## Where images live
 
-Since the 2026-07-10 hardening, an OTA image must be:
+- **Folder:** the `firmware_images` volume on the server, mounted in the backend
+  at `/app/data/firmware-images` (`FIRMWARE_IMAGE_DIR`).
+- **Download address:** `https://fw.amphive.app:8443/<file>`
+  (`FIRMWARE_PUBLIC_BASE_URL`), served read-only by the `fw-nginx` container.
+  `fw.amphive.app` is a DNS-only record, so Cloudflare is not in the path.
+- **Port 8443 is required.** The gateway's TLS code fails on large TLS records.
+  `fw-nginx` sends small ones (`ssl_buffer_size 2k`). Caddy on port 443,
+  Cloudflare and Oracle Object Storage all fail on the device, although a browser
+  downloads the same file fine. A browser test therefore proves nothing about an
+  address on another port.
 
-1. **Signed** — the build appends an ECDSA (scheme v1) signature made with
-   `firmware/secure_boot_signing_key.pem`. Firmware ≥ 1.4.0 verifies it in
-   `esp_https_ota_finish` and refuses unsigned/forged images.
-2. **Served over HTTPS from a public-CA host** — firmware ≥ 1.4.0 refuses
-   `http://` URLs (and the backend rejects them in `CpoGatewayOtaRequest`),
-   and validates the host cert against the built-in Mozilla bundle.
+The images are public on purpose: they contain no secrets (credentials live in
+NVS, the broker CA cert is public) and the device checks each image's signature.
+
+An OTA image must be:
+
+1. **Signed:** the build appends an ECDSA (scheme v1) signature made with
+   `firmware/secure_boot_signing_key.pem`. Firmware >= 1.4.0 verifies it in
+   `esp_https_ota_finish` and refuses unsigned or forged images.
+2. **Served over HTTPS from a public-CA host:** firmware >= 1.4.0 refuses
+   `http://` URLs (and the backend rejects them in `CpoGatewayOtaRequest`), and
+   validates the host cert against the built-in Mozilla bundle.
 
 ## The signing key
 
@@ -62,67 +41,93 @@ Since the 2026-07-10 hardening, an OTA image must be:
 - The build fails if the key file is missing; the public half is extracted at
   build time and embedded in the app (`signature_verification_key.bin`).
 
-## One-time bucket setup (done 2026-07-10)
-
-Commands actually run (old project `project-7ee69f02-c0cf-4f51-952`; the bucket is now `gs://amphive-fw-2` in project `project-6e290ffd-5954-4d48-aa9`):
-
-```bash
-gcloud storage buckets create gs://amphive-fw \
-    --location=asia-south1 --uniform-bucket-level-access
-gcloud storage buckets add-iam-policy-binding gs://amphive-fw \
-    --member=allUsers --role=roles/storage.objectViewer   # public read (user-approved)
-```
-
-Public-read is deliberate: images contain no secrets (all credentials live in
-NVS, the broker CA cert is public) and are signature-verified on the device,
-so a reader gains nothing and a forger is rejected.
-
-## Per-release procedure
+## Publish a release
 
 1. Bump `PROJECT_VER` in `firmware/CMakeLists.txt` (reported in the MQTT
-   `online` status — it's how you confirm the OTA took).
-2. `idf.py build` (IDF v5.3.3). Ship `build/amphive-gateway.bin` — already
-   signed. **Never ship `amphive-gateway-unsigned.bin`.**
-3. Publish — either run
-   [`deploy/scripts/publish_firmware.ps1`](../scripts/publish_firmware.ps1)
-   (uploads, prints the registration + trigger calls below), or by hand:
+   `online` status, which is how you confirm the OTA took). Never reuse a
+   version number for different bytes.
+2. `idf.py build` (IDF v5.3.3). Ship `build/amphive-gateway.bin`, which is
+   already signed. **Never ship `amphive-gateway-unsigned.bin`.**
+3. Upload it: admin portal, **Firmware Releases**, **Upload image**. The backend
+   checks the ESP image header, reads the version out of the binary, writes
+   `amphive-gateway-<version>.bin` into the folder and registers its port 8443
+   URL. The same from a shell:
 
    ```bash
-   gcloud storage cp firmware/build/amphive-gateway.bin \
-       gs://amphive-fw-2/amphive-gateway-<version>.bin
+   curl -X POST "https://amphive.app/api/admin/firmware-releases/upload" \
+       -H "Authorization: Bearer <admin JWT>" \
+       -H "Content-Type: application/octet-stream" \
+       --data-binary @firmware/build/amphive-gateway.bin
    ```
 
-4. **Register the release** (feat/ota-version-picker, 2026-08-02) so it shows
-   up in the CPO portal's OTA dropdown instead of anyone hand-pasting the URL:
+4. Check the file: the status is 200 and the length matches your build.
 
    ```bash
-   curl -X POST "http://<backend>/api/admin/firmware-releases" \
-       -H "Authorization: Bearer <admin JWT>" -H "Content-Type: application/json" \
-       -d '{"version":"<version>","url":"https://storage.googleapis.com/amphive-fw-2/amphive-gateway-<version>.bin"}'
+   curl -sI "https://fw.amphive.app:8443/amphive-gateway-<version>.bin"
    ```
 
-   This only registers a URL pointer — it does not upload/store a binary
-   (step 3 already did the actual publish). See `GET`/`POST
-   /api/admin/firmware-releases` in
-   [docs/API_REFERENCE.md](../../docs/API_REFERENCE.md).
+### If the upload answers 500
 
-5. Trigger — from the CPO portal (Gateways → **Update firmware** → pick the
-   version from the dropdown), or by hand (bypasses the registry; the raw
-   `firmware_url` field is admin-only — a `cpo`-role caller gets 403 and must
-   use `release_id` instead):
+The image could not be written. The admin sees the reason and the backend log
+has it too. A "Permission denied" means the volume is not owned by the backend's
+user (uid 10001). On the server:
 
-   ```bash
-   curl -X POST "http://<backend>/api/cpo/gateways/<gateway_id>/ota" \
-       -H "Authorization: Bearer <admin JWT>" -H "Content-Type: application/json" \
-       -d '{"firmware_url":"https://storage.googleapis.com/amphive-fw-2/amphive-gateway-<version>.bin"}'
-   ```
+```bash
+sudo chown 10001:10001 "$(sudo docker volume inspect -f '{{.Mountpoint}}' amphive-relay_firmware_images)"
+```
 
-6. Watch the gateway's status topic / CPO dashboard: it goes offline, reboots,
-   and reports the new `fw` version in its `online` status; the image commits
-   (`marking image valid`) only once it re-reaches the broker, else the
-   bootloader rolls back to the previous slot.
+### By hand, when the upload cannot be used
+
+From the repo root:
+
+```bash
+SSH_OPTS="-i $HOME/.ssh/oci_amphive -o IdentitiesOnly=yes -o UserKnownHostsFile=deploy/config/prod_known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=15"
+scp $SSH_OPTS firmware/build/amphive-gateway.bin ubuntu@mqtt.amphive.app:/tmp/amphive-gateway-<version>.bin
+ssh $SSH_OPTS ubuntu@mqtt.amphive.app
+```
+
+Then on the server (the file must be readable by `fw-nginx`, hence mode 644):
+
+```bash
+DIR="$(sudo docker volume inspect -f '{{.Mountpoint}}' amphive-relay_firmware_images)"
+sudo install -m 644 /tmp/amphive-gateway-<version>.bin "$DIR/"
+rm /tmp/amphive-gateway-<version>.bin
+```
+
+Then register the URL, so it shows in the OTA dropdown (this stores a pointer,
+not the binary):
+
+```bash
+curl -X POST "https://amphive.app/api/admin/firmware-releases" \
+    -H "Authorization: Bearer <admin JWT>" -H "Content-Type: application/json" \
+    -d '{"version":"<version>","url":"https://fw.amphive.app:8443/amphive-gateway-<version>.bin"}'
+```
+
+See `GET`/`POST /api/admin/firmware-releases` in
+[docs/API_REFERENCE.md](../../docs/API_REFERENCE.md).
+
+## Update a gateway
+
+From the CPO portal (Gateways, **Update firmware**, pick the version), or by
+hand. The raw `firmware_url` field is admin-only (a `cpo`-role caller gets 403
+and must use `release_id`):
+
+```bash
+curl -X POST "https://amphive.app/api/cpo/gateways/<gateway_id>/ota" \
+    -H "Authorization: Bearer <admin JWT>" -H "Content-Type: application/json" \
+    -d '{"firmware_url":"https://fw.amphive.app:8443/amphive-gateway-<version>.bin"}'
+```
+
+Watch the gateway's status topic or the CPO dashboard: it goes offline, reboots,
+and reports the new `fw` version in its `online` status. The image commits
+(`marking image valid`) only once it reaches the broker again, else the
+bootloader rolls back to the previous slot.
 
 ## Migration state — ROLLED OUT (2026-07-10, updated 2026-07-11)
+
+The log below keeps the addresses used at the time. Since the move to Oracle
+Cloud, releases 1 to 7 are registered with `https://fw.amphive.app:8443/`
+addresses.
 
 **Current fleet firmware: signed `2.10.0-direct`** (live Wi-Fi signal on
 telemetry; release 7, OTA'd 2026-11-20). Rollout log, newest first (NOTE: the
@@ -187,14 +192,9 @@ and `docs/FIRMWARE.md`):
   **deployed**.
 
 **Do not push the older `amphive-gateway-1.4.0.bin`/`-1.5.0.bin`/`-1.6.0-direct.bin`
-(downgrade) or `-1.7.0-direct.bin` (liveness regression) still in the bucket** —
-`2.10.0-direct` is the current image (`1.7.1-direct` was the good one after the 1.7.0 regression).
-
-Published images (`gs://amphive-fw-2`): `amphive-gateway-1.4.0.bin` (historic),
-`amphive-gateway-1.5.0.bin` (historic), `amphive-gateway-1.6.0-direct.bin`
-(historic), `amphive-gateway-1.7.0-direct.bin` (**pulled — regression**),
-`amphive-gateway-1.7.1-direct.bin` (historic), `amphive-gateway-2.10.0-direct.bin`
-(release 7, **current**; the OTA fallback is release 6, `2.9.0-direct`). Images
-from `2.0.0` to `2.9.0` are not re-listed here (see the admin firmware list). See
+(downgrade) or `-1.7.0-direct.bin` (liveness regression)**:
+`2.10.0-direct` (release 7) is the current image and release 6 (`2.9.0-direct`)
+is the OTA fallback (`1.7.1-direct` was the good one after the 1.7.0
+regression). The admin firmware list has the registered releases. See
 [docs/IMPLEMENTATION_STATUS.md](../../docs/IMPLEMENTATION_STATUS.md) for the
 canonical status row.

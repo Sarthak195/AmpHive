@@ -122,9 +122,7 @@ jobs:
       - name: Lint
         run: npm run lint
       - name: Build
-        # A broken Vite build was previously caught only by `docker build` on
-        # the VM during a deploy — the slowest and most expensive place to
-        # find it (deploy.ps1 allows a 25-minute window). Catch it here.
+        # Without this a broken Vite build would only show up during a deploy.
         run: npm run build
 
   frontend-tests:

@@ -216,8 +216,8 @@ upload widget), disputes, audit — driven by `/api/admin/*`.
 **Hostname partition (2026-07-20)** — one bundle, two hostnames. The portal
 is served on `cpo.amphive.app` (the real `amphive.app` domain went live
 2026-07-20; the earlier `amphive.duckdns.org` DuckDNS hostnames are retired —
-no DuckDNS updater cron remains). `CADDY_CPO_DOMAIN` in `.env` makes
-`deploy.ps1` emit a second, identical Caddy site block.
+no DuckDNS updater cron remains). The server's `Caddyfile` lists both
+hostnames.
 `frontend/src/utils/appHost.js` (`isCpoHost()`,
 with a `VITE_FORCE_CPO_HOST` dev/test override, plus `cpoOrigin()` /
 `driverOrigin()`) drives the split in `App.jsx` and `AppBar.jsx`:
@@ -257,10 +257,11 @@ VPN hop.
 |-------|------------|
 | Frontend | React 19, React Router 6, Vite 8, hand-written CSS (glassmorphism); Inter (`@fontsource`) + Leaflet CSS self-hosted/bundled — no style/font CDNs. Razorpay via CDN (the one allowed script origin). |
 | Backend | Python 3.11 (Dockerfile), FastAPI, Uvicorn, SQLAlchemy 2.0 (async), Pydantic, paho-mqtt v2, PyJWT, bcrypt (pyca, direct; passlib dropped 2026-07-21), razorpay, tapo. |
-| Database | PostgreSQL 15 (Docker container on the GCP VM — Cloud SQL was decommissioned 2026-06-29). **No** TimescaleDB. |
+| Database | PostgreSQL 15 (Docker container on the VM, no managed database). **No** TimescaleDB. |
 | Messaging | Eclipse Mosquitto 2.0, TLS on `:8883` (`mqtt.amphive.app`), per-gateway username/password + topic ACLs. Plaintext `:1883` is not host-published. |
 | Firmware | ESP-IDF (targets ESP32-C3), FreeRTOS, direct MQTT client (`AMPHIVE_DIRECT_MQTT`). |
-| Infra | Docker / Docker Compose on a GCP Compute Engine VM (`asia-south1`), Caddy for TLS termination (`amphive.app` / `cpo.amphive.app`); K8s/K3s manifests also present but not the live deployment. |
+| Infra | Docker Compose on one Oracle Cloud Always Free VM (Mumbai, moved 2026-11-29), Caddy for TLS termination (`amphive.app` / `cpo.amphive.app`, behind Cloudflare), a small nginx on `:8443` for firmware downloads; K8s/K3s manifests also present but not the live deployment. See [DEPLOYMENT.md](DEPLOYMENT.md). |
+| File storage | Firmware images and charger photos on the server's disk (Docker volumes `firmware_images`, `plug_photos`); no object storage. Photos: built 2026-12-23, not deployed. |
 
 **Retired:** Headscale control plane + the custom `microlink` Tailscale client
 on the ESP32, and vendored `wireguard_lwip` — both superseded by the direct-MQTT

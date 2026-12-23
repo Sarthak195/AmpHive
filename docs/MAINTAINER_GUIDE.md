@@ -41,18 +41,19 @@ The `tapo_direct` / `/direct/*` backend code was removed 2026-08-02.)
 | Driver UI | `frontend/src/pages/*`, `components/*`, `contexts/*` |
 | CPO operator portal | `frontend/src/pages/cpo/*` |
 | ESP32-C3 firmware | `firmware/main/*.c` (app); the old `firmware/components/microlink/*` overlay client was removed 2026-08-02 |
-| Deploy | `deploy/scripts/deploy.ps1`, `deploy/docker/docker-compose.prod.yml` |
+| Deploy | `deploy/scripts/deploy.ps1`, `deploy/relay/docker-compose.relay.yml`, [deploy/docs/oracle_server.md](../deploy/docs/oracle_server.md) |
 
 ## 3. Golden rules (from AGENTS.md — do not break these)
 
 1. **Don't run the app stack or a database on this Windows box** (dev workstation
    — no local `docker compose up`, no local Postgres, no migrations/seeds against
-   a local DB). Operating the GCP VM (`amphive-vm-in`, `asia-south1-a`) *from*
-   this box is allowed — `deploy.ps1`, `gcloud compute ssh`, secret rotation;
-   confirm before destructive/irreversible VM actions. (Updated 2026-07-05.)
+   a local DB). Operating the production server (Oracle Cloud, over SSH) *from*
+   this box is allowed: `deploy.ps1`, reading logs, secret rotation; confirm
+   before destructive/irreversible server actions. The SSH key is not on every
+   machine.
 2. **Deploy via the script**, not by hand: `.\deploy\scripts\deploy.ps1`. It
-   validates `.env` (aborts on a weak/default `JWT_SECRET_KEY`), tars
-   `backend` + `frontend`, copies configs, and rebuilds containers on the VM.
+   layers the changed files onto the running images. **Never build images on the
+   server** (1 GB RAM; a build there once took the site down for 9.5 hours).
 3. **Don't commit secrets.** App `.env` is gitignored. Several already-committed
    secrets still need rotation — see [SECURITY.md](SECURITY.md).
 4. **`docs/` is the source of truth.** Update it (not scattered root copies) when
@@ -75,25 +76,25 @@ run the full stack on the VM, not here.
 
 ## 5. Deploy checklist
 
-1. `.env` exists at repo root with a **strong** `JWT_SECRET_KEY` (≥32 chars),
-   `POSTGRES_PASSWORD`, Razorpay keys, and `MQTT_BIND_IP` set to the VM's overlay
-   IP (not `0.0.0.0`).
-2. `gcloud` is authenticated and can SSH to `amphive-vm-in`.
-3. Run `.\deploy\scripts\deploy.ps1`. It prints the frontend/backend URLs at the
-   end.
-4. Verify: `GET http://<vm-ip>:8000/api/health` and the frontend loads.
-5. First boot only: seed with `docker exec -it amphive-backend python seed.py`
-   (default accounts, all `password123`).
+1. The change is committed, reviewed and merged; CI is green.
+2. This machine has `~/.ssh/oci_amphive`; nobody is charging.
+3. Run `.\deploy\scripts\deploy.ps1`. Backups, migrations and server-side
+   files are covered in [DEPLOYMENT.md](DEPLOYMENT.md).
+4. Verify: `https://amphive.app/api/status` answers 200 and the frontend loads
+   (`/api/health` is a constant and stays 200 when the database is down).
+5. Never run `seed.py` against production: it creates accounts with a known
+   password.
 
 ## 6. Runbooks
-Live infra procedures are in [`deploy/docs/`](../deploy/docs/): device setup,
-GCP migration log, WireGuard tunnel setup, deployment checklist. **Log real
-commands you run against the VM there.**
+Live infra procedures are in [`deploy/docs/`](../deploy/docs/), starting with
+[oracle_server.md](../deploy/docs/oracle_server.md). **Log real commands you run
+against the server there.** Runbooks that name the Google server are history.
 
 ## 7. Gotchas that will bite you
 
-- **The VM public IP is ephemeral** and is recorded inconsistently across docs.
-  Always re-check with `gcloud compute instances list`. Prefer the DuckDNS name.
+- **Reach the server by name** (`mqtt.amphive.app`), with the pinned host keys.
+  An address a cloud provider takes back (every Google one) must be removed from
+  scripts at once.
 - **Schema changes are Alembic revisions** (since 2026-07-07): add a revision
   under `backend/migrations/versions/` (`alembic -c backend/alembic.ini
   revision --autogenerate` — needs a reachable DB: the CI postgres or the VM;
@@ -117,7 +118,4 @@ commands you run against the VM there.**
   2026-07-07).
 
 ## 8. First things to fix if you inherit this today
-See [TODO.md](TODO.md) and [TECH_DEBT.md](TECH_DEBT.md). The top three:
-1. Commit the `tools/` secret strip and **rotate** all burned secrets.
-2. Take MQTT off the public internet.
-3. Add CI (pytest + eslint) so "verified" means something.
+See the newest section of [TODO.md](TODO.md), then [TECH_DEBT.md](TECH_DEBT.md).

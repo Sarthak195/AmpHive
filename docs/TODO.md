@@ -11,6 +11,25 @@ been fixed by the 2026-07-08…11 work — see the shipped sections below).*
 
 ---
 
+## 2026-12-23 Oracle follow-ups (built, not deployed)
+
+Production moved to Oracle Cloud on 2026-11-29 (docs/IMPLEMENTATION_STATUS.md section 0j). The batch that repairs what the move broke is built and not deployed. All of this needs the owner: the SSH key, the Oracle console or the Cloudflare dashboard. Commands: docs/DEPLOYMENT.md, deploy/docs/oracle_server.md and the runbooks named below.
+
+- [ ] Deploy the batch from a machine that holds `~/.ssh/oci_amphive`: code through `deploy.ps1`, server files through `sync_server_files.sh`.
+- [ ] Replace the standalone `fw-nginx` container with the compose service (remove the old one first, same name), then check that a firmware URL on `:8443` still downloads.
+- [ ] After the first start with the new volume, `chown` `plug_photos` to uid 10001 (deploy/docs/oracle_server.md), then upload, approve and view one photo.
+- [ ] Upload one firmware image in the admin portal and OTA it to the gateway.
+- [ ] Backups: create the private bucket and its write-only link, write `ops.env` (`ALERT_TO`, `BACKUP_UPLOAD_URL`), install the crontab, check that one run uploads, do a restore test and run `pull_backup.ps1` (deploy/docs/db_backup_restore.md). Until then the only backup is on the server itself.
+- [ ] Alerts: force one health and one backup-freshness mail and see it arrive. The GitHub uptime check runs only once it is on `main` on GitHub.
+- [ ] Speed: do the Cloudflare step in deploy/docs/cloudflare_and_mail.md and time the site again from India.
+- [ ] Mail: give the domain an inbound path for `support@amphive.app` (same file) and send it a test from outside.
+- [ ] Verify a real password-reset mail and a Google sign-in; neither is recorded as checked since the move.
+- [ ] Gateway `8856a63a6f90` (last seen 2026-07-18) was flashed with fw 2.1.0, which dials a released Google address: USB-flash it before using it.
+- [ ] Firmware follow-up (no reflash now): make OTA tolerate large TLS records (for example a partial HTTP download, or more free heap during OTA) so that any HTTPS host works and `:8443` is not needed.
+- [ ] Optional: the unused public Oracle bucket `amphive-fw` still holds copies of the firmware images; delete it only if wanted.
+
+---
+
 ## 2026-11-19 wave 4 R2 features (built 2026-11-19 on release/2026-11-19-r2, deployed 2026-11-20)
 
 Stacked on R1. Migrations `0051` to `0056` (one line, rechained at integration). Features, wiring and limits: docs/IMPLEMENTATION_STATUS.md section 0h. The items it closes are ticked in place below (the wave 3, wave 2 and wave 1 lists) with "(built 2026-11-19 on release/2026-11-19-r2, deployed 2026-11-20)". Shipped and open items:
@@ -184,6 +203,9 @@ same day is fully remediated — see [SECURITY.md](SECURITY.md) §"2026-08-04"; 
 repeated here.*
 
 - [x] **OTA upload feature is unreliable for real devices — keep OTA on GCS.**
+      (Moot since 2026-11-29: Google storage is gone. The cause was large TLS
+      records; images are served by `fw-nginx` on `:8443` and the upload goes
+      to the server's disk in the 2026-12-23 batch.)
       **DONE 2026-08-11** (deploy + IAM grant pending): the upload endpoint now
       publishes the `.bin` to `gs://amphive-fw` (keyless, via the VM
       service-account identity — `backend/services/firmware_publish.py`) and
@@ -257,8 +279,8 @@ actions, and two deliberate deferrals.*
       *fresh bootstrap* (where it does write a header block), which is the case
       it was written for — but it should not be repeated as a blocker for
       routine deploys.
-- [ ] **Verify a real password-reset / verification email still arrives.** The
-      no-SMTP console fallback now REDACTS the message body by default (it was
+- [x] **Verify a real password-reset / verification email still arrives.** (superseded 2026-12-23: outgoing mail moved to Gmail SMTP in the Oracle move, so this is re-opened in "2026-12-23 Oracle follow-ups")
+      Original note: the no-SMTP console fallback now REDACTS the message body by default (it was
       printing live single-use account-takeover tokens into the logs). Prod has
       `SMTP_HOST` set so nothing should change, but confirm a real send after
       deploying rather than assuming.
@@ -356,7 +378,7 @@ actions, and two deliberate deferrals.*
       note "public-schema tables/views/sequences only" in the migration guide;
       grant explicitly for anything else.
 
-- [x] **`.env.template` missing the firmware-upload keys.** Stale, checked 2026-11-17: `deploy/config/.env.template` already documents both as LEGACY commented keys, and uploads now publish to GCS via `FIRMWARE_GCS_BUCKET`. Was: **(Low.)** Add
+- [x] **`.env.template` missing the firmware-upload keys.** (Moot 2026-12-23: the Google bucket variable is removed.) Stale, checked 2026-11-17: `deploy/config/.env.template` already documents both as LEGACY commented keys, and uploads now publish to GCS via `FIRMWARE_GCS_BUCKET`. Was: **(Low.)** Add
       `PUBLIC_API_ORIGIN` and `FIRMWARE_IMAGE_DIR` to
       `deploy/config/.env.template` (only referenced in a compose comment today),
       so a new deploy doesn't silently mis-configure the upload feature. Part of
@@ -619,7 +641,7 @@ actions, and two deliberate deferrals.*
       Socket.io over https, CPO login; broker + gateways unaffected. The
       rollout rode out a real **DuckDNS nameserver outage** (~1 h; Caddy
       auto-retried the cert in — `deploy/docs/web_tls_rollout.md`). (SEC §3)
-- [~] **Web HTTPS follow-ups** (2/4 done 2026-07-11): ~~drop tcp:8000 from
+- [x] **Web HTTPS follow-ups** (closed 2026-12-23: the domain cutover was done 2026-07-20 and the firewall rules named here went with the Google project): ~~drop tcp:8000 from
       `allow-amphive-ports`~~ (tcp:80-only now; :8000 stays VM-local) and
       ~~add HSTS~~ (max-age=31536000 in the generated Caddyfile) — both
       **deployed + verified in prod**. **Real domain acquired 2026-07-20:
@@ -633,7 +655,7 @@ actions, and two deliberate deferrals.*
       redirect) — it is the DNS-outage escape hatch and the frontend's
       unsplit bare-IP mode depends on it; a redirect would defeat both.
       (SEC §3/§6)
-- [x] **Database + config backups** (2026-07-11, **live + verified
+- [x] **Database + config backups** (history: that bucket and the disk snapshots were deleted in the 2026-11-29 move; see "2026-12-23 Oracle follow-ups") (2026-07-11, **live + verified
       end-to-end**): nightly `backup_db.sh` cron (21:00 UTC) does
       `pg_dump -Fc` + ops-config tarball (broker passwd/ACL hashes exist only
       on the VM) → `gs://amphive-db-backups` (private, 30-day lifecycle),

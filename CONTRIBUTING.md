@@ -45,7 +45,7 @@ npm run dev   # Vite dev server at http://localhost:5173
 > **Do not run the full application stack (backend + PostgreSQL + MQTT
 > broker) or a database locally.** This project's convention — see
 > [AGENTS.md](AGENTS.md) — is that the shared, canonical environment is the
-> GCP VM, operated through `deploy/scripts/deploy.ps1`. The backend test
+> Oracle Cloud server, operated through `deploy/scripts/deploy.ps1`. The backend test
 > suite below does not need a live database for the non-DB-gated tests, and
 > the frontend dev server runs independently of the backend.
 
@@ -135,7 +135,7 @@ any works/stub/aspirational status change in
 new top-level "map" documents at the repo root (`architecture.md`,
 `api-map.md`, `routes.md`, etc.) — that duplication is exactly what caused
 the docs to drift before this convention was adopted. Infrastructure changes
-made against the live GCP VM should be logged in the matching runbook under
+made on the live server should be logged in the matching runbook under
 [`deploy/docs/`](deploy/docs/).
 
 Product vision and roadmap live in [requirements.md](requirements.md) and

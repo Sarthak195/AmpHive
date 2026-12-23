@@ -249,7 +249,7 @@ async def close_account(db: AsyncSession, user: User) -> dict:
 
     # --- 3. Purge the purely-personal rows --------------------------------
     # Photo object names are read first: once the rows are gone the bytes in
-    # the private bucket would otherwise be unreachable orphans.
+    # the private photo folder would otherwise be unreachable orphans.
     photo_objects = list(
         (
             await db.execute(
@@ -330,9 +330,8 @@ async def close_account(db: AsyncSession, user: User) -> dict:
 
     await db.commit()
 
-    # Best-effort, AFTER the commit and AFTER the response: a slow or hung
-    # storage call (120 s timeout each) must never hold a closure that has
-    # already been committed. An object that survives is only reachable through
+    # Best-effort, AFTER the commit and AFTER the response: a slow or failing
+    # disk must never hold a closure that has already been committed. An object that survives is only reachable through
     # the (now deleted) photo row's id, so it cannot be served.
     if photo_objects:
         task = asyncio.get_running_loop().create_task(

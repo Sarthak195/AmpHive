@@ -1,3 +1,5 @@
+> **History.** The Google Cloud setup described here no longer exists (the last Google server was deleted on 2026-11-29). Current guide: [oracle_server.md](oracle_server.md) and [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
+
 # WireGuard Tunnel Setup Guide — AmpHive Direct Mode
 
 > **RETIRED (2026-07):** Direct Mode / Path B is no longer used — the WireGuard

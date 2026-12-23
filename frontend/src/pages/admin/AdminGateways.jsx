@@ -604,13 +604,14 @@ export default function AdminGateways() {
                   className="input"
                   value={customUrl}
                   onChange={(e) => setCustomUrl(e.target.value)}
-                  placeholder="https://storage.googleapis.com/…/amphive-gateway-<version>.bin"
+                  placeholder="https://fw.amphive.app:8443/amphive-gateway-<version>.bin"
                   pattern="https://.*"
                   required
                 />
                 <span className="field-help">
                   Must be https and signed — firmware ≥ 1.4.0 verifies the signature and rejects
-                  plain http.
+                  plain http. Use https://fw.amphive.app:8443/: gateways cannot download from
+                  the normal HTTPS port.
                 </span>
               </div>
             )}

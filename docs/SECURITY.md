@@ -1,7 +1,9 @@
 # AmpHive — Security Notes
 
-*Verified against source on 2026-07-20. This is a developer-facing inventory of
-known security gaps, not a formal audit. Items are roughly ordered by severity.*
+*Verified against source on 2026-07-20; hosting entries updated 2026-12-23 for
+the Oracle Cloud server ([§6](#6-operational-notes)). This is a developer-facing
+inventory of known security gaps, not a formal audit. Items are roughly ordered
+by severity.*
 
 > Several real secrets were committed to git history. **As of 2026-07-06 all four
 > — WireGuard keypair, DuckDNS token, Tapo password, DB password — have been
@@ -249,6 +251,9 @@ BFG + force-push) to purge the dead values entirely.
   live DB and is set via `.env` `POSTGRES_PASSWORD`; `deploy.ps1` now **rejects**
   the old `amphive_db_admin` literal as insecure. (The dead old value remains in
   git history.)
+- [Changed 2026-12-23] The `deploy.ps1` checks in the two items above belonged
+  to the script that built on the Google server. The thin deploy does not read
+  or check the server's `.env`, so set strong values there by hand.
 - [Added 2026-07-08] **JWT revocation.** Tokens were previously irrevocable
   until their 7-day expiry — a leaked token stayed valid. Every token now
   carries the user's `token_version` epoch (`tv` claim), re-checked per
@@ -397,7 +402,8 @@ BFG + force-push) to purge the dead values entirely.
     The overlay proved fragile for devices behind symmetric NAT (DISCO
     hole-punching fails; see §7), so the transport is now a plain **outbound**
     MQTT/TLS connection: devices/agents dial `mqtts://8.231.81.12:8883` (the
-    VM's reserved static IP; GCP rule `allow-amphive-mqtts`), which traverses
+    Google VM's static IP at the time, since released; GCP rule
+    `allow-amphive-mqtts`), which traverses
     any NAT/CGNAT without STUN/DERP/port-forwards. The trust the tailnet used
     to provide implicitly is now explicit:
     * **TLS**: server cert (SANs `100.87.241.70` + `8.231.81.12`) chained to
@@ -449,6 +455,11 @@ BFG + force-push) to purge the dead values entirely.
     is deployed (see `deploy/docs/ota_image_publishing.md`). Pre-1.4.0
     firmware ignores the signature trailer, so the migration jump installed
     cleanly; from 1.4.0 on, only signed images install.
+  - [Changed 2026-11-29] **Images are on the server's disk**, not in a Google
+    bucket: `fw-nginx` serves the `firmware_images` volume read-only at
+    `https://fw.amphive.app:8443/`, public and unauthenticated by design. The
+    on-device signature check is the trust anchor, as before. The bucket items
+    above and below are history.
   - [Added 2026-08-04, feat/admin-dashboard] **Backend-hosted OTA images —
     intentionally public.** `GET /api/firmware/images/{filename}`
     (`routers/firmware_images.py`, serving images uploaded via
@@ -562,7 +573,35 @@ BFG + force-push) to purge the dead values entirely.
 
 ## 6. Operational notes
 
-- [Added 2026-09-28, **LIVE**] **Cloudflare
+- [2026-11-29, moved] **Hosting on Oracle Cloud** (Mumbai). Facts that matter
+  for security (details: [deploy/docs/oracle_server.md](../deploy/docs/oracle_server.md)):
+  * **The server's address is public.** `mqtt.amphive.app` and `fw.amphive.app`
+    are DNS-only records, so the Cloudflare proxy on the web hostnames does not
+    hide the origin.
+  * **SSH is open to the internet with keys only** (password and
+    keyboard-interactive login are off). Losing `~/.ssh/oci_amphive` loses
+    access; anyone who copies it gets the server.
+  * **Scripts pin the server's host keys** (`deploy/config/prod_known_hosts`,
+    `StrictHostKeyChecking=yes`), so a different machine answering at that name
+    or address is refused. After a rebuild, verify the new keys before
+    replacing the file.
+  * **Photos and firmware images are on the server's disk** (Docker volumes
+    `plug_photos` and `firmware_images`), not in object storage. Photos stay
+    private: no web server serves that folder, only the gated API route. Photo
+    storage is built (2026-12-23) but not deployed; until then photo uploads
+    and admin firmware uploads fail.
+  * **An address given up by a cloud provider must be removed from scripts at
+    once.** It can be handed to a stranger, and a script that still dials it
+    would hand over commands, files or a password. Every Google address is in
+    that state. A gateway that still hard-codes one is protected only by broker
+    certificate validation against the AmpHive CA.
+  * **Backups are not yet off the server.** The nightly dump sits on the same
+    disk as the database. The 2026-12-23 batch adds a write-only upload link (a
+    leaked link must not allow reading or deleting) and a pull to the owner's
+    laptop. Its config archive holds `.env` and the broker password files, so
+    treat every copy as a secret.
+- [Added 2026-09-28, **LIVE**; written for the Google server, the proxy and
+  trust model carried over] **Cloudflare
   front door + client-IP trust model.** `amphive.app` / `cpo.amphive.app`
   moved behind Cloudflare's free HTTP proxy to cut latency for Indian users
   (origin is a `us-west1` e2-micro, ~240 ms RTT to India). `mqtt.amphive.app`
@@ -576,7 +615,7 @@ BFG + force-push) to purge the dead values entirely.
   **Trust model:** Caddy's global `trusted_proxies` now lists Cloudflare's
   published edge ranges plus `client_ip_headers CF-Connecting-IP`, and every
   `reverse_proxy` sets `header_up X-Forwarded-For {client_ip}`
-  (`deploy/config/Caddyfile.example`, `deploy/relay/deploy-relay.sh`). From a
+  (`deploy/relay/Caddyfile`). From a
   request that genuinely arrived via Cloudflare, Caddy trusts
   `CF-Connecting-IP` only because the peer is in those ranges, and writes the
   upstream XFF as that one vouched address, any XFF the visitor tried to
@@ -598,10 +637,9 @@ BFG + force-push) to purge the dead values entirely.
   Loader/Email Obfuscation/Bot Fight Mode off, WebSockets on) and the
   reasoning for each are recorded in
   [DEPLOYMENT.md](DEPLOYMENT.md#cloudflare-front-door-amphiveapp-cpoamphiveapp-added-2026-09-28).
-- The **VM public IP is ephemeral** and is recorded inconsistently across docs
-  (`35.200.131.98`, `34.100.200.152`, and others). The committed
-  `amphive_tunnel.conf` endpoint will break whenever the VM IP changes. Prefer a
-  stable hostname (`amphive.app`) or a static IP, and always re-check with `gcloud`.
+- **Older docs record several VM addresses.** All of them are released (see
+  above). Reach the server by name (`mqtt.amphive.app`) with the pinned host
+  keys.
 - **Firmware control plane defaults to Tailscale's public servers**, not the
   self-hosted Headscale, unless the host constants are overridden.
 

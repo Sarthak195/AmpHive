@@ -1,5 +1,10 @@
 # Mosquitto log rotation (TD#28 follow-up)
 
+This applies to the stacks in `deploy/docker/`. The production stack
+(`deploy/relay/docker-compose.relay.yml`, see [oracle_server.md](oracle_server.md))
+has no `mosquitto_log` volume, so there is nothing to install on the server.
+Its `docker logs` output is size-capped by the compose file.
+
 `deploy/config/mosquitto.conf` mirrors broker logs to two places (see that
 file's own "Logging" comment, ~lines 40-52):
 
@@ -8,7 +13,7 @@ file's own "Logging" comment, ~lines 40-52):
   compose `logging:` json-file `max-size`/`max-file` limits.
 - **`/mosquitto/log/mosquitto.log`** on the `mosquitto_log` named volume — a
   durable copy that survives container *recreation* (not just restarts), so
-  it doesn't disappear on the next `deploy.ps1` / `deploy-relay.sh` run. This
+  it doesn't disappear on the next redeploy. This
   file has **no built-in rotation** — mosquitto never truncates or rolls it —
   so left alone it grows unbounded on disk.
 
@@ -29,12 +34,8 @@ file with the same content every time, and the final step is
 `logrotate -d` (dry run only — it never rotates as a side effect of being
 run, only when the real `logrotate` cron invokes the installed config).
 
-`deploy/relay/deploy-relay.sh` calls it automatically after bringing the
-compose stack up (step 6a), passing the volume name derived the same way
-`docker compose` derives its project name (`$WORKDIR`'s basename — see that
-script). If `deploy/scripts/` wasn't staged alongside `deploy/relay/` on the
-target host, that step logs the manual fallback command instead of failing
-the deploy.
+The legacy bootstrap `deploy/relay/deploy-relay.sh` called it automatically
+(step 6a), passing the volume name derived from `$WORKDIR`'s basename.
 
 ## Manual invocation
 
@@ -45,7 +46,7 @@ box — CLAUDE.md non-negotiable: don't run the app stack locally):
 # Find the actual volume name if unsure:
 docker volume ls | grep mosquitto_log
 
-# Then, on amphive-relay (default project name "amphive"):
+# Then, with the default project name "amphive":
 sudo bash deploy/scripts/setup_mosquitto_logrotate.sh amphive_mosquitto_log
 ```
 

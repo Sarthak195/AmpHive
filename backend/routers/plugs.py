@@ -196,7 +196,7 @@ async def resolve_photo_thumbnails_batch(db, plug_ids):
 
 def photo_image_path(plug_id: int, photo_id: int) -> str:
     """[Photos] The one URL a client ever gets for a photo: the backend image
-    route (get_plug_photo_image), never the private bucket."""
+    route (get_plug_photo_image), never the private photo folder."""
     return f"/api/plugs/{plug_id}/photos/{photo_id}/image"
 
 
@@ -1417,7 +1417,7 @@ async def get_plug_photo_image(
     user: Optional[User] = Depends(get_current_user_optional),
 ):
     """
-    The image bytes for one photo, read keylessly from the PRIVATE bucket
+    The image bytes for one photo, read from the PRIVATE photo folder
     (services/photo_publish.download_object). APPROVED: anyone, browser-cached
     for a day (``Cache-Control: public, max-age=86400``; setting the header here
     makes security_headers_middleware leave its ``no-store`` default off).
@@ -1451,7 +1451,7 @@ async def get_plug_photo_image(
         data = await asyncio.to_thread(download_object, object_name)
     except PhotoPublishError:
         logger.exception("Failed to read plug photo %s (%s)", photo_id, object_name)
-        raise HTTPException(status_code=502, detail="Could not load the photo.")
+        raise HTTPException(status_code=500, detail="Could not load the photo.")
     if data is None:
         raise not_found
     media_type = _PHOTO_TYPES.get(object_name.rsplit(".", 1)[-1], "application/octet-stream")
@@ -1523,7 +1523,7 @@ async def upload_plug_photo(
     RAW body, NOT multipart (no python-multipart dependency, same convention as
     the admin firmware upload). The bytes are size-guarded (413) and magic-byte
     sniffed to a supported image type (JPEG/PNG/WebP, 400 otherwise) BEFORE being
-    stored in the PRIVATE photo bucket (keyless, off the event loop via
+    stored in the PRIVATE photo folder (off the event loop via
     asyncio.to_thread, services/photo_publish.py). Clients only ever see the
     backend image route, which gates pending bytes to moderators.
     """
@@ -1562,10 +1562,11 @@ async def upload_plug_photo(
     object_name = f"plug-{plug_id}/{uuid.uuid4().hex}.{ext}"
     try:
         url = await asyncio.to_thread(upload_object, object_name, body, content_type)
-    except PhotoPublishError as exc:
+    except PhotoPublishError:
+        logger.exception("Failed to store a plug photo")
         raise HTTPException(
-            status_code=502,
-            detail=f"Failed to store the photo: {exc}",
+            status_code=500,
+            detail="Could not save the photo. Please try again later.",
         )
 
     photo = PlugPhoto(
