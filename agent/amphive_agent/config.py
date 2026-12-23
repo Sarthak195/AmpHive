@@ -46,7 +46,7 @@ class Config:
 
         return cls(
             gateway_id=gateway_id,
-            broker_host=os.environ.get("AMPHIVE_BROKER", "mqtt.amphive.io"),
+            broker_host=os.environ.get("AMPHIVE_BROKER", "mqtt.amphive.app"),
             broker_port=int(os.environ.get("AMPHIVE_BROKER_PORT", str(default_port))),
             mqtt_user=os.environ.get("AMPHIVE_MQTT_USER", ""),
             mqtt_pass=os.environ.get("AMPHIVE_MQTT_PASS", ""),

@@ -4,7 +4,7 @@
 #   docker build -t amphive-agent --build-arg EXTRAS=all .
 # Run (sim provider, no hardware):
 #   docker run --rm -e AMPHIVE_GATEWAY_ID=agent-lab-01 -e AMPHIVE_PROVIDERS=sim \
-#     -e AMPHIVE_BROKER=8.231.81.12 -e AMPHIVE_CA_FILE=/certs/ca.crt \
+#     -e AMPHIVE_BROKER=mqtt.amphive.app -e AMPHIVE_CA_FILE=/certs/ca.crt \
 #     -e AMPHIVE_MQTT_USER=agent-lab-01 -e AMPHIVE_MQTT_PASS=... \
 #     -v /path/to/ca.crt:/certs/ca.crt:ro -v amphive-agent-state:/state \
 #     -e AMPHIVE_STATE=/state/agent.json amphive-agent

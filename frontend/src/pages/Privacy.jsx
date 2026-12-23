@@ -14,13 +14,16 @@
  *                                (routers/auth.py), OpenStreetMap tiles
  *                                (components/MapComponent.jsx), Web Push
  *                                (services/notifications.py), SMTP
- *                                (services/email.py), Google Cloud (deploy/)
+ *                                (services/email.py, Gmail SMTP), Oracle Cloud
+ *                                and Cloudflare (deploy/)
  *   - cookies .................. only the two short-lived httpOnly OAuth
  *                                state/nonce cookies (routers/auth.py)
  *   - browser location ......... pages/MapPage.jsx handleGeolocate — opt-in,
  *                                used in-browser only, never sent to us
  *   - retention ................ TELEMETRY_RETENTION_DAYS / GATEWAY_LOGS_
  *                                RETENTION_DAYS in deploy/config/.env.template
+ *   - backups .................. deploy/scripts/backup_db.sh, pull_backup.ps1
+ *                                and the storage bucket's 30-day delete rule
  *   - rights ................... GET /api/auth/me/export, DELETE /api/auth/me
  *
  * Deliberately NOT claimed anywhere on this page: certification, audit, or
@@ -148,9 +151,12 @@ export default function Privacy() {
               we receive back only the amount, status and payment reference.
             </li>
             <li>
-              <strong>Google</strong> — only if you choose &ldquo;Continue with
-              Google&rdquo;. Google tells us the verified email address and a
-              stable account identifier.
+              <strong>Google</strong> — if you choose &ldquo;Continue with
+              Google&rdquo;, Google tells us the verified email address and a
+              stable account identifier. The emails the app sends you
+              (verification, password reset, receipts and the like) go out
+              through Gmail. Google Drive also holds one private archive copy
+              of the database, made when we moved servers in November 2026.
             </li>
             <li>
               <strong>OpenStreetMap</strong> — the charger map loads its map
@@ -164,12 +170,14 @@ export default function Privacy() {
               is encrypted to your browser.
             </li>
             <li>
-              <strong>Our email provider</strong> — delivers verification,
-              password-reset and receipt emails to your address.
+              <strong>Cloudflare</strong> — runs the DNS for our domain. Web
+              traffic between you and our server may pass through its network,
+              where it sees your IP address and what is sent. It will also
+              forward mail sent to our support address.
             </li>
             <li>
-              <strong>Google Cloud</strong> — hosts our servers, database and
-              encrypted backups.
+              <strong>Oracle Cloud</strong> — hosts our servers, database and
+              backups, in Mumbai, India.
             </li>
           </ul>
           <p className="text-3 text-sm">
@@ -208,7 +216,8 @@ export default function Privacy() {
             <li><strong>Charging, payment and invoice records</strong> — kept after closure, in anonymised form, because they are tax and accounting records and they form the host&apos;s earnings history.</li>
             <li><strong>Detailed charger telemetry</strong> — pruned automatically (currently after 90 days). Your session totals remain.</li>
             <li><strong>Forwarded charger diagnostic logs</strong> — pruned automatically (currently after 14 days).</li>
-            <li><strong>Encrypted database backups</strong> — retained for 30 days, plus daily disk snapshots retained for 14 days. Data you delete disappears from backups as those windows roll over.</li>
+            <li><strong>Database backups</strong> — made every night. The copies on our server and in Oracle&apos;s storage are kept for at most 30 days, so data you delete disappears from them within that time.</li>
+            <li><strong>Other backup copies</strong> — the operator also keeps recent backups on a private computer, and one archive copy from the November 2026 server move in private Google Drive storage. These two do not follow the 30-day limit.</li>
           </ul>
         </section>
 
@@ -266,10 +275,10 @@ export default function Privacy() {
         <section className="card">
           <h2>9. Where your data is processed</h2>
           <p className="text-2">
-            Our servers and database run on Google Cloud. Some of the providers
-            listed in section 4 — notably Google and your browser&apos;s push
-            service — operate globally, so data handled by them may be
-            processed outside India.
+            Our servers and database run on Oracle Cloud in Mumbai, India.
+            Some of the providers listed in section 4 — notably Cloudflare,
+            Google and your browser&apos;s push service — operate globally, so
+            data handled by them may be processed outside India.
           </p>
         </section>
 
