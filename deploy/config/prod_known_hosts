@@ -1,0 +1,7 @@
+# SSH host keys of the production server (Oracle Cloud, Mumbai).
+# Scripts pass this file with StrictHostKeyChecking=yes, so they refuse any other
+# machine that answers on this address. Read with ssh-keyscan on 2026-12-23.
+# After a rebuild: ssh-keyscan mqtt.amphive.app, compare with the console, replace.
+mqtt.amphive.app,130.210.102.12 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBO2AyVZGOVSYuw1+a/cpfNM2ozKPPCZ8DWoHqVzySbV4zC0vuAVxS5X5mva49R/h5EZygbfMHpIsN+Kau88iFY=
+mqtt.amphive.app,130.210.102.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMSjoGVDIv8kDRkH1lrkH8Oi7TdfQ7Kvihr95KRA+Cnu
+mqtt.amphive.app,130.210.102.12 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDGilUVC5SONfUeXgtJetADxzB36/8LFxNbmCQLqSIU9t62/g4xZ4ARbltMMN7vPWaLOWAUMDjRRhiGP57J7yQzf/bJ5zC6/0ufnEf046YapiaX6iAHSETHCJoDc2rrhx0/PdBQ39aWdLusofPzhcXZciLtc95aHathCjIKfkU2rdWolxlEOE5lLdf1yHYrjjpYgsiM2Pkn/ZVSq0syQj2vYjvlkaep0p6RWg0puzKD41sY4oxvNEsBTPAZwJ5BX+XQdXtOKwJK/Gi5V5AEZUQlA7SdX6Kr3EA32JFuauAYSqYIjOEwP5WZ7us19vtwTkqCerrrx4E3VR79JjgfYFObZeRdUlrN4q/Lln44YAtjOAqdNSfXCxQaRhnjzujGjR1e87w/0aCV1DGInBwxT8UCqwcNHfH9kXLTW5Yg+QMYSSX89VkdLMO1H6pYbeSQAtHB+06Htje/eNb3vUtl5cjKwetCbjE62O2HkOnOLkKP8hFoA776anV5txNt6rryhjM=
