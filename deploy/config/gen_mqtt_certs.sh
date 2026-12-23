@@ -18,11 +18,10 @@
 #
 # Usage:  MQTT_TLS_SAN_IP=100.87.241.70 bash deploy/config/gen_mqtt_certs.sh
 #
-# Re-issuing the SERVER cert only (e.g. the broker gained a public IP or a DNS
-# name): keep the CA (it is embedded in deployed firmware), regenerate
+# Re-issuing the SERVER cert only (e.g. the broker gained a DNS name): keep the CA (it is embedded in deployed firmware), regenerate
 # server.key/crt:
-#   RESIGN_SERVER=1 MQTT_TLS_SAN_IPS=100.87.241.70,8.231.81.12 \
-#     MQTT_TLS_SAN_DNS=mqtt.amphive.app bash deploy/config/gen_mqtt_certs.sh
+#   RESIGN_SERVER=1 MQTT_TLS_SAN_DNS=mqtt.amphive.app \
+#     bash deploy/config/gen_mqtt_certs.sh
 #
 # The server cert carries BOTH the DNS SAN (mqtt.amphive.app — fw >= 2.3.0
 # dials the hostname) and the legacy IP SANs (fw <= 2.2.0 dials the raw IP),
@@ -110,4 +109,4 @@ openssl verify -CAfile ca.crt server.crt
 echo
 echo "Done. Public certs (ca.crt, server.crt) are tracked; keys are gitignored."
 echo "  CA embedded for firmware at: firmware/main/certs/mqtt_ca.crt"
-echo "  deploy.ps1 transfers server.crt + server.key to the VM."
+echo "  Copy server.crt + server.key to config/mqtt-certs/ on the server by hand."

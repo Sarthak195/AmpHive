@@ -3,7 +3,7 @@
 #
 # mosquitto.conf comes from a ConfigMap (a verbatim copy of
 # deploy/config/mosquitto.conf — keep the two in sync). The auth material that
-# deploy.ps1 generates on the VM (passwd, acl, TLS certs) is supplied here by
+# lives in config/ on the server (passwd, acl, TLS certs) is supplied here by
 # two Secrets you create out-of-band (see README):
 #   - amphive-mqtt-auth : keys `passwd`, `acl`
 #   - amphive-mqtt-certs: keys `ca.crt`, `server.crt`, `server.key`
@@ -157,7 +157,7 @@ spec:
 # TLS listener exposed to the fleet during the transition. NodePort 30883 on
 # every node's external IP -> broker 8883 (TLS terminates at mosquitto).
 #
-# RELAY / FIREWALL IMPLICATION: gateways currently dial mqtts://8.231.81.12:8883
+# RELAY / FIREWALL IMPLICATION: gateways dial mqtts://mqtt.amphive.app:8883
 # (the compose broker). To move them onto k3s, the relay upstream / firewall /
 # LB must point at <node-ip>:30883 instead, and the k3s node's firewall must
 # allow tcp:30883. Do NOT publish 8883 directly on the host: the compose broker

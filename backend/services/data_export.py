@@ -17,7 +17,7 @@ Deliberate boundaries
   counterparty, which they are entitled to — but not the operator's staff
   accounts.
 * **Reviews, photos, promo redemptions and routines are the caller's own.**
-  Photos list status and dates only (the stored object name and bucket URI
+  Photos list status and dates only (the stored object name and location
   are internal); promo redemptions never carry the code or its hint.
 * **No credentials.** Password hashes, token digests, JWTs and push-subscription
   keys are never exported. Push subscriptions appear as an endpoint *host* and a

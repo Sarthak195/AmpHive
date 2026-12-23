@@ -616,7 +616,7 @@ BFG + force-push) to purge the dead values entirely.
   **Trust model:** Caddy's global `trusted_proxies` now lists Cloudflare's
   published edge ranges plus `client_ip_headers CF-Connecting-IP`, and every
   `reverse_proxy` sets `header_up X-Forwarded-For {client_ip}`
-  (`deploy/config/Caddyfile.example`, `deploy/relay/deploy-relay.sh`). From a
+  (`deploy/relay/Caddyfile`). From a
   request that genuinely arrived via Cloudflare, Caddy trusts
   `CF-Connecting-IP` only because the peer is in those ranges, and writes the
   upstream XFF as that one vouched address, any XFF the visitor tried to

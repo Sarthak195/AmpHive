@@ -18,22 +18,23 @@ clock/SNTP is required.
 
 ```bash
 # Server cert only, SAME CA (normal case — new SAN, e.g. the DNS name):
-RESIGN_SERVER=1 MQTT_TLS_SAN_IPS=100.87.241.70,8.231.81.12 \
-  MQTT_TLS_SAN_DNS=mqtt.amphive.app bash deploy/config/gen_mqtt_certs.sh
+RESIGN_SERVER=1 MQTT_TLS_SAN_DNS=mqtt.amphive.app bash deploy/config/gen_mqtt_certs.sh
 ```
 
 The SANs **must** carry every address a gateway may dial (`mqtts://<host>:8883`)
-— mbedTLS checks the dialed host against the cert SANs. Keep the legacy IP
-SANs alongside the DNS SAN until the whole fleet is on fw ≥ 2.3.0. **Never
+— mbedTLS checks the dialed host against the cert SANs. Firmware from 2.3.0 on dials
+`mqtt.amphive.app`. Do not add old raw addresses again: 8.231.81.12 was given up and may
+belong to a stranger. **Never
 regenerate the CA** unless you intend to re-flash/OTA every gateway — the CA is
 embedded in deployed firmware; use `RESIGN_SERVER=1` to reissue only the
 server cert. See `deploy/docs/mqtt_dns_rollout.md` for the full rollout order.
 
 ## Deployment
 
-`deploy.ps1` transfers `ca.crt`, `server.crt`, and `server.key` to the VM and
-mounts them into the mosquitto container. The private keys live only here
-(local) and on the VM — losing `ca.key` means you can't issue new server
+No script ships these files. On the server they are in `config/mqtt-certs/` of the stack
+folder, mounted read-only into the broker, and the nightly config archive holds a copy.
+After re-issuing, copy `server.crt` and `server.key` there by hand and restart `mqtt`.
+The private keys live only here (local), on the server and in that archive: losing `ca.key` means you can't issue new server
 certs without re-rolling the CA (and re-flashing every gateway), so keep it
 safe.
 

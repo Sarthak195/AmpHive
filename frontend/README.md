@@ -22,9 +22,9 @@ npm run preview  # serve the production build locally
 ```
 
 Note: this repo's workflow does **not** run the app stack locally — the
-frontend is served from the GCP VM (deployed via
-`deploy/scripts/deploy.ps1`, which builds the Docker image from this
-source). `npm run dev` is only useful against a reachable backend.
+frontend is served from the Oracle Cloud server (deployed via
+`deploy/scripts/deploy.ps1`, which builds `dist/` on the PC and layers it onto
+the running image). `npm run dev` is only useful against a reachable backend.
 
 ## Environment
 
