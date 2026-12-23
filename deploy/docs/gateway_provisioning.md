@@ -74,10 +74,10 @@ gone.)
 
 ## Operator steps (once per gateway)
 
-Do these from a dev workstation that can SSH to the VM (Windows OpenSSH plus
-the `~/.ssh/google_compute_engine` key that a first `gcloud compute ssh`
-creates). You need the `gateway_id` (the MAC shown on the setup page or the
-device sticker).
+Do these from a dev workstation that can SSH to the server (Windows OpenSSH
+plus the server key `~/.ssh/oci_amphive`; see
+[new_device_setup.md](new_device_setup.md)). You need the `gateway_id` (the MAC
+shown on the setup page or the device sticker).
 
 **A. Create the gateway record** (an admin mints it, the CPO claims it). A
 CPO can no longer register a gateway_id by hand: `POST /api/cpo/gateways` is
@@ -119,11 +119,13 @@ while any of the gateway's plugs has an active charging session; `-Force`
 skips that check.
 
 The script uploads `deploy/scripts/relay_set_gateway_password.sh` and runs it
-over plain OpenSSH (default `Sarthak@8.235.4.66`; `-VmUser`/`-VmIp`/`-KeyFile`
-override), with the password on stdin only. The two script headers explain
-the gotchas: `gcloud compute ssh` on Windows injects a "y" line into remote
-stdin; `mosquitto_passwd` rejects blank lines; the passwd file is a
-single-file bind mount, so it is rewritten in place and the broker is HUP'd.
+over plain OpenSSH on the server named in `deploy/scripts/vm_target.ps1`
+(`ubuntu@mqtt.amphive.app`, key `~/.ssh/oci_amphive`, `-KeyFile` overrides),
+with the password on stdin only. The server's host key is pinned in
+`deploy/config/prod_known_hosts`, so any other machine is refused before
+anything is sent. The script headers explain the broker gotchas:
+`mosquitto_passwd` rejects blank lines; the passwd file is a single-file bind
+mount, so it is rewritten in place and the broker is HUP'd.
 
 **C. Register the plug row(s)** under the gateway (CPO dashboard / plug API), so
 telemetry for `plug_id` is attributed and billable.
@@ -136,8 +138,17 @@ telemetry.
 
 ## Verify
 
-The dashboard should show the gateway **online**. On the VM, from
-`~/amphive-relay` (service names work whatever the containers are called):
+The dashboard should show the gateway **online**. Log in to the server from the
+repo root:
+
+```powershell
+ssh -i $HOME\.ssh\oci_amphive -o IdentitiesOnly=yes `
+    -o UserKnownHostsFile=deploy/config/prod_known_hosts `
+    -o StrictHostKeyChecking=yes ubuntu@mqtt.amphive.app
+```
+
+Then, on the server, from `~/amphive-relay` (service names work whatever the
+containers are called):
 
 ```bash
 # broker: the device authenticates as its own gateway_id
