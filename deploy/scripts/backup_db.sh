@@ -229,6 +229,9 @@ for pattern in 'amphive-*.dump' 'config-*.tar.gz' 'plug-photos-*.tar.gz'; do
     # shellcheck disable=SC2012,SC2086  # our own file names; the glob must expand
     ls -1t "$LOCAL"/$pattern 2>/dev/null | tail -n +8 | xargs -r rm -f
 done
+# Photo archives also go by age: when the last photo is deleted no newer archive
+# pushes them out, and deleted photos must be gone within 30 days.
+find "$LOCAL" -maxdepth 1 -name 'plug-photos-*.tar.gz' -mtime +28 -delete
 
 if [ "$UPLOAD_OK" = 1 ] && [ "$INCOMPLETE" = 0 ]; then
     log "backup complete"

@@ -168,6 +168,16 @@ rc=$(run backup_db.sh)
 assert "newest 7 dumps kept" [ "$(dumps)" = 7 ]
 assert "the oldest dump went" [ ! -e "$BASE/backups/amphive-20000109-000000.dump" ]
 
+# No photos left: an old photo archive goes by age, a recent one stays, and the
+# age rule never touches database dumps.
+new_base; mkdir "$W/photos" "$BASE/backups" 2>/dev/null
+touch -d '40 days ago' "$BASE/backups/plug-photos-20000101-000000.tar.gz" "$BASE/backups/amphive-20000101-000000.dump"
+touch -d '10 days ago' "$BASE/backups/plug-photos-20000131-000000.tar.gz"
+rc=$(run backup_db.sh)
+assert "old photo archive removed by age" [ ! -e "$BASE/backups/plug-photos-20000101-000000.tar.gz" ]
+assert "recent photo archive kept" [ -e "$BASE/backups/plug-photos-20000131-000000.tar.gz" ]
+assert "old dump is not removed by age" [ -e "$BASE/backups/amphive-20000101-000000.dump" ]
+
 # Who gets the mail: environment, ops.env, .env, support@.
 new_base; export STUB_NO_DB=1 ALERT_TO=shell@example.test; run backup_db.sh >/dev/null; unset ALERT_TO
 check "ALERT_TO from the environment wins" mail "To: shell@example.test"
