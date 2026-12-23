@@ -11,6 +11,16 @@ been fixed by the 2026-07-08…11 work — see the shipped sections below).*
 
 ---
 
+## 2026-12-23 GitHub clean-up (built, not deployed)
+
+Workflow actions moved to their current major versions, log handling hardened, and all 53 open code-scanning alerts read. None was exploitable as flagged. Two closed because the firmware path check is now written in the form the scanner recognises. Dependabot alerts and secret scanning are on since 2026-12-23.
+
+- [ ] 51 code-scanning alerts are still open on purpose: dismiss them on GitHub with a reason, or leave them. Groups: log injection (the log formats escape control characters), token and plug-protocol hashing, a setting and a one-time demo password that are printed on purpose, and the service worker message (same origin only).
+- [ ] Mako 1.4.1 (Dependabot alert, medium, Windows only, used by Alembic): raise it to 1.4.2 with the next full image build. The thin deploy refuses a changed `requirements.lock.txt`.
+- [ ] The backend's and the frontend nginx's access logs record query strings, which can hold a Google sign-in code or a password-reset or verification token. Only server admins can read these logs. The fix belongs in `backend/Dockerfile` (the uvicorn command) and `frontend/nginx.conf`, so it needs a full image build too.
+- [ ] `hide_parameters` does not cover the engines in `backend/migrations/env.py` and `backend/database/reset_db.py`, or values that Postgres quotes in its own error text.
+- [ ] `flasher-exe.yml` and `uptime.yml` do not run on a pull request: start each once by hand after a change to them.
+
 ## 2026-12-23 Oracle follow-ups (built, not deployed)
 
 Production moved to Oracle Cloud on 2026-11-29 (docs/IMPLEMENTATION_STATUS.md section 0j). The batch that repairs what the move broke is built and not deployed. All of this needs the owner: the SSH key, the Oracle console or the Cloudflare dashboard. Commands: docs/DEPLOYMENT.md, deploy/docs/oracle_server.md and the runbooks named below.
