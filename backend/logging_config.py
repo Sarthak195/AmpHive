@@ -70,7 +70,9 @@ def get_correlation_id() -> str:
 # --- PII redaction ---------------------------------------------------------
 # Any email-shaped token in a rendered log message or in a structured extra
 # field is masked to `f***t@domain` before it ever reaches a formatter.
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# The lengths are the limits for real addresses. Without them the search is
+# quadratic, and one long logged value could block the event loop for minutes.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,63}")
 
 # Structured `extra={...}` keys that carry an address. Masked by name so a
 # value that isn't email-shaped (e.g. a truncated or malformed address) is

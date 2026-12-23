@@ -24,6 +24,7 @@ import contextvars
 import json
 import logging
 import sys
+import time
 from datetime import datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -295,3 +296,14 @@ async def test_middleware_generates_a_fresh_id_per_request():
     response_b = await correlation_id_middleware(request_b, call_next)
 
     assert response_a.headers["x-request-id"] != response_b.headers["x-request-id"]
+
+
+def test_email_mask_stays_fast_on_a_long_value():
+    # A pattern without length limits needs about 20 s for this.
+    from backend.logging_config import _mask_emails_in
+
+    started = time.perf_counter()
+    out = _mask_emails_in("a" * 100_000 + " @ driver@example.com")
+
+    assert time.perf_counter() - started < 2
+    assert out.endswith("d***r@example.com")

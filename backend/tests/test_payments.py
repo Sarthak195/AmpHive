@@ -479,3 +479,15 @@ async def test_webhook_refund_unknown_payment_handled_gracefully():
 
     assert out == {"status": "payment_not_found", "refund_id": "rfnd_1", "payment_id": "pay_ghost"}
     debit_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature"])
+def test_verify_request_refuses_overlong_values(field):
+    good = {
+        "razorpay_order_id": "order_" + "A" * 14,
+        "razorpay_payment_id": "pay_" + "A" * 14,
+        "razorpay_signature": "f" * 64,
+    }
+    assert VerifyPaymentRequest(**good)
+    with pytest.raises(ValidationError):
+        VerifyPaymentRequest(**{**good, field: "a" * 129})
