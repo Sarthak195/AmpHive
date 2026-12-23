@@ -1,3 +1,5 @@
+> **History.** The Google Cloud setup described here no longer exists (the last Google server was deleted on 2026-11-29). Current guide: [oracle_server.md](oracle_server.md) and [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
+
 # AmpHive Backend Direct Mode & Infrastructure Walkthrough
 
 This document serves as a complete log of everything we accomplished to establish cloud-to-local communication without ESP32 hardware, fix deployment bugs, and optimize cloud costs.

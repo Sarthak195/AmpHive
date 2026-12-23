@@ -1,3 +1,5 @@
+> **History.** The Google Cloud setup described here no longer exists (the last Google server was deleted on 2026-11-29). Current guide: [oracle_server.md](oracle_server.md) and [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
+
 # GCP Migration & Deployment Runbook (June 10, 2026)
 
 This document logs the complete sequence of infrastructure operations performed to migrate **AmpHive** from AWS EC2 to Google Cloud Platform, including the subsequent region migration from `us-central1` to `asia-south1` (Mumbai, India).

@@ -1,3 +1,5 @@
+> **History.** The Google Cloud setup described here no longer exists (the last Google server was deleted on 2026-11-29). Current guide: [oracle_server.md](oracle_server.md) and [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
+
 # Relay consolidation runbook — full stack onto `amphive-relay` (zero data loss)
 
 *Opened 2026-07-27. Goal: fold the whole AmpHive stack (Postgres, backend,

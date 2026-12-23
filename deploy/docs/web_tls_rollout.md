@@ -1,3 +1,5 @@
+> **History.** The Google Cloud setup described here no longer exists (the last Google server was deleted on 2026-11-29). Current guide: [oracle_server.md](oracle_server.md) and [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
+
 # Web HTTPS rollout — Caddy TLS front door
 
 *Opened 2026-07-11. Companion to [docs/SECURITY.md §3](../../docs/SECURITY.md)

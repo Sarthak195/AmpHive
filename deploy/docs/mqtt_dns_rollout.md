@@ -1,3 +1,5 @@
+> **History.** The Google Cloud setup described here no longer exists (the last Google server was deleted on 2026-11-29). Current guide: [oracle_server.md](oracle_server.md) and [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md).
+
 # MQTT broker DNS un-pinning rollout (fw 2.3.0)
 
 Goal: gateways dial `mqtts://mqtt.amphive.app:8883` instead of the pinned IP
