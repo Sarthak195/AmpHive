@@ -18,7 +18,7 @@ to someone else now. Access and host setup:
 
 | Resource | Value |
 |----------|-------|
-| Server | `amphive-micro`, Oracle Cloud Always Free, Mumbai (`ap-mumbai-1`): E2.1.Micro, 2 vCPU threads, 1 GB RAM + 2 GB swap, 45 GB disk, x86_64. Hosting cost is zero |
+| Server | `amphive-micro`, Oracle Cloud Always Free, Mumbai (`ap-mumbai-1`): E2.1.Micro, 2 vCPU threads, 1 GB RAM + 2 GB swap, 45 GB disk, x86_64. Hosting cost is zero. It also runs the owner's other app, [saans](../deploy/docs/oracle_server.md#saans-the-other-app-on-this-server) |
 | System | Ubuntu 24.04, Docker 29, Compose v2 (`docker` needs `sudo`) |
 | Address | `130.210.102.12`; scripts use the DNS-only name `mqtt.amphive.app` |
 | Login | `ubuntu`, key `~/.ssh/oci_amphive`, key-only SSH. Host keys are pinned in `deploy/config/prod_known_hosts` |
@@ -26,7 +26,7 @@ to someone else now. Access and host setup:
 | Compose | `docker-compose.relay.yml`, project `amphive-relay`: containers `amphive-relay-<service>-1`, volumes `amphive-relay_<volume>` |
 | Open ports | 22, 80, 443, 8443, 8883 (Oracle security list and the host's iptables) |
 | Outgoing mail | port 25 is blocked, 587 to `smtp.gmail.com` works |
-| DNS | `amphive.app` and `cpo.amphive.app` proxied by Cloudflare; `mqtt` and `fw` DNS-only; no MX record ([cloudflare_and_mail.md](../deploy/docs/cloudflare_and_mail.md)) |
+| DNS | `amphive.app` and `cpo.amphive.app` proxied by Cloudflare; `mqtt`, `fw` and `saans` DNS-only; no MX record ([cloudflare_and_mail.md](../deploy/docs/cloudflare_and_mail.md)) |
 
 From the repo root:
 
@@ -48,7 +48,7 @@ Services are image-pinned. The repo copy of the compose file is
 
 | Container (service) | Image | Port | Notes |
 |---------------------|-------|------|-------|
-| caddy | `caddy:2-alpine` | **80, 443** | HTTPS for `amphive.app` and `cpo.amphive.app`. Issues and renews the certificates, including `fw.amphive.app`'s, which `fw-nginx` reads (volume `caddydata`). |
+| caddy | `caddy:2-alpine` | **80, 443** | HTTPS for `amphive.app`, `cpo.amphive.app` and `saans.amphive.app`. Issues and renews the certificates, including `fw.amphive.app`'s, which `fw-nginx` reads (volume `caddydata`). |
 | frontend | `amphive_frontend:latest` | internal | nginx serves the SPA and proxies `/api/` and `/socket.io/` to the backend. |
 | backend | `amphive_backend:latest` | 127.0.0.1:8000 | Settings from `.env`. Runs as uid 10001 with every capability dropped. Volumes `firmware_images` (`/app/data/firmware-images`) and `plug_photos` (`/app/data/plug-photos`). |
 | db | `postgres:15-alpine` | internal | Volume `pgdata`. |
@@ -158,7 +158,7 @@ bash deploy/scripts/sync_server_files.sh
 ```
 
 Expected differences: the compose file gains `name:`, `plug_photos` and `fw-nginx`; the
-Caddyfile gains `protocols h1 h2` and loses `mail.amphive.app`; the ops scripts and the
+Caddyfile loses `mail.amphive.app`; the ops scripts and the
 crontab are new versions. If anything else differs, bring it into the repo first, because
 the server copy was never saved after the move. Check two things on the server:
 

@@ -2,7 +2,7 @@
 # deploy/scripts/sync_server_files.sh.
 #
 # amphive.app and cpo.amphive.app may sit behind the Cloudflare proxy (orange
-# cloud); mqtt and fw are DNS-only and reach this box directly.
+# cloud); mqtt, fw and saans are DNS-only and reach this box directly.
 #
 # Client IP: the backend's per-IP rate limiters count a fixed 2 hops from the
 # right of X-Forwarded-For (Caddy + frontend-nginx, backend/services/rate_limit.py).
@@ -13,6 +13,18 @@
 # client and its CF-Connecting-IP is ignored. Net effect: nginx still receives a
 # one-entry XFF, so the backend's hop count stays 2.
 {
+	# When a request fails, Caddy writes an entry with its address and headers.
+	# saans promises to keep no log of its private links, so hide them here
+	# (the Referer header can repeat a link too).
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "^/(plan|choose|household)[/?].*" "/HIDDEN"
+				request>headers delete
+			}
+		}
+	}
 	servers {
 		# No HTTP/3: UDP 443 is not published, so do not tell browsers to try it.
 		protocols h1 h2
@@ -41,4 +53,17 @@ fw.amphive.app {
 	root * /srv/fw
 	file_server
 	log
+}
+
+# saans: a separate app on this server, in its own compose project (~/saans).
+# Caddy reaches it over the "saans" network, which the AmpHive database and
+# broker are not on.
+saans.amphive.app {
+	encode zstd gzip
+	# Sealed household details live in /plan/* addresses: never index them.
+	@plan path /plan/*
+	header @plan X-Robots-Tag "noindex, nofollow"
+	header -Server
+	# No log directive on purpose: these addresses must never be written down.
+	reverse_proxy saans:8080
 }
