@@ -137,6 +137,8 @@ firmware-image upload — mirrored by an 8m nginx `location`) + nginx
 >   addresses are now masked (`s***k@example.com`) by ONE handler-level
 >   `logging.Filter` (`logging_config.PiiRedactionFilter`) rather than at ~45
 >   call sites — future call sites are covered without anyone remembering.
+>   Exception text in those records is masked too. Uvicorn's own loggers do
+>   not pass through this handler, so they are not covered.
 >   `LOG_REDACT_PII=0` is an incident-response escape hatch.
 > - **Unmetered surfaces.** The `/socket.io/` namespace had **no rate limit at
 >   all** (the blanket middleware only engages under `/api/`) while each connect

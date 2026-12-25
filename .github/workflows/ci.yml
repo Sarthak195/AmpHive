@@ -55,8 +55,8 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           # Matches the backend Dockerfile (python:3.11), not the docs' 3.12.
           python-version: "3.11"
@@ -106,8 +106,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # 22 to match frontend/Dockerfile's node:22-alpine. CI used to run 20
           # while the image built on 22, so CI never exercised the runtime the
@@ -131,8 +131,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           # 22 to match frontend/Dockerfile's node:22-alpine. CI used to run 20
           # while the image built on 22, so CI never exercised the runtime the
@@ -153,12 +153,12 @@ jobs:
     # like a test regression.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # gitleaks needs history to scan past commits, not just the tip.
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -169,7 +169,7 @@ jobs:
           pip-audit -r backend/requirements.lock.txt \
             --progress-spinner off
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # 22 to match frontend/Dockerfile's node:22-alpine. CI used to run 20
           # while the image built on 22, so CI never exercised the runtime the
@@ -198,6 +198,6 @@ jobs:
         # Four real secrets reached history before 2026-07-06 (all since
         # rotated — see docs/SECURITY.md §1); this is the check that stops the
         # fifth.
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

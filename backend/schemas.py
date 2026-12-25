@@ -474,9 +474,10 @@ class CreateOrderResponse(BaseModel):
     key_id: str       # Razorpay Key ID (needed by frontend checkout)
 
 class VerifyPaymentRequest(BaseModel):
-    razorpay_order_id: str
-    razorpay_payment_id: str
-    razorpay_signature: str
+    # Real ids have about 20 characters and the signature has 64.
+    razorpay_order_id: str = Field(max_length=128)
+    razorpay_payment_id: str = Field(max_length=128)
+    razorpay_signature: str = Field(max_length=128)
     # Deprecated and IGNORED: the credited amount is always fetched from
     # Razorpay's API server-side. Kept optional so older clients that still
     # send it don't get a 422.

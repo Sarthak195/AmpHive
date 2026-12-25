@@ -23,7 +23,7 @@ jobs:
       CA_FILE: deploy/config/mqtt-certs/ca.crt
       FIRMWARE_URL: https://fw.amphive.app:8443/amphive-gateway-2.10.0-direct.bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check the site, firmware host, broker and certificates
         shell: bash

@@ -23,6 +23,8 @@ independent of test order/other tests' leftover state.
 import contextvars
 import json
 import logging
+import sys
+import time
 from datetime import datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -34,6 +36,7 @@ from backend.logging_config import (
     UNSET_CORRELATION_ID,
     CorrelationIdFilter,
     JsonFormatter,
+    PiiRedactionFilter,
     PlainFormatter,
     get_correlation_id,
     set_correlation_id,
@@ -197,6 +200,47 @@ def test_plain_formatter_includes_correlation_id_level_and_message():
     assert "INFO" in line
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["\n", "\r", "\r\n", "\x0b", "\x85", "\u2028", "\x1b[2K", "\ud800"],
+    ids=["lf", "cr", "crlf", "vt", "nel", "line-sep", "ansi", "surrogate"],
+)
+def test_plain_formatter_never_lets_a_value_start_a_new_record(value):
+    def _run():
+        set_correlation_id(f"req{value}FORGED")
+        record = _make_record(msg="name=%s")
+        record.args = (f"a{value}FORGED",)
+        CorrelationIdFilter().filter(record)
+        return PlainFormatter().format(record)
+
+    out = contextvars.Context().run(_run)
+
+    out.encode("utf-8")  # a lone surrogate would make the handler drop the record
+    assert not any(line.startswith("FORGED") for line in out.splitlines())
+    assert "\r" not in out and "\x1b" not in out
+    assert out.count("FORGED") == 2
+
+
+# ============================================================================
+# PII redaction of exception text
+# ============================================================================
+
+@pytest.mark.parametrize("formatter", [JsonFormatter(), PlainFormatter()], ids=["json", "plain"])
+def test_emails_in_exception_text_are_masked(formatter):
+    record = _make_record(msg="send failed", level=logging.ERROR)
+    try:
+        raise ValueError("recipient refused: driver@example.com")
+    except ValueError:
+        record.exc_info = sys.exc_info()
+    PiiRedactionFilter().filter(record)
+    CorrelationIdFilter().filter(record)
+
+    out = formatter.format(record)
+
+    assert "driver@example.com" not in out
+    assert "d***r@example.com" in out
+
+
 # ============================================================================
 # HTTP correlation-id middleware (backend/main.py)
 # ============================================================================
@@ -252,3 +296,14 @@ async def test_middleware_generates_a_fresh_id_per_request():
     response_b = await correlation_id_middleware(request_b, call_next)
 
     assert response_a.headers["x-request-id"] != response_b.headers["x-request-id"]
+
+
+def test_email_mask_stays_fast_on_a_long_value():
+    # A pattern without length limits needs about 20 s for this.
+    from backend.logging_config import _mask_emails_in
+
+    started = time.perf_counter()
+    out = _mask_emails_in("a" * 100_000 + " @ driver@example.com")
+
+    assert time.perf_counter() - started < 2
+    assert out.endswith("d***r@example.com")

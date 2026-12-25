@@ -70,7 +70,9 @@ def get_correlation_id() -> str:
 # --- PII redaction ---------------------------------------------------------
 # Any email-shaped token in a rendered log message or in a structured extra
 # field is masked to `f***t@domain` before it ever reaches a formatter.
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# The lengths are the limits for real addresses. Without them the search is
+# quadratic, and one long logged value could block the event loop for minutes.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,63}")
 
 # Structured `extra={...}` keys that carry an address. Masked by name so a
 # value that isn't email-shaped (e.g. a truncated or malformed address) is
@@ -99,12 +101,19 @@ def mask_email(address: str) -> str:
     return f"{masked_local}@{domain}"
 
 
+# Characters that let a logged value break or rewrite a plain-format line:
+# control characters other than tab and newline, the Unicode line separators,
+# and lone surrogates (they fail to encode, so the record would be dropped).
+_UNSAFE_PLAIN_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
 def _mask_emails_in(text: str) -> str:
     return _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), text)
 
 
 class PiiRedactionFilter(logging.Filter):
-    """Masks email addresses in the message body and in the known PII extras.
+    """Masks email addresses in the message body, the exception text and the
+    known PII extras.
 
     A Filter (not a Formatter) so it runs once, before formatting, and applies
     to both JsonFormatter and PlainFormatter. Set `LOG_REDACT_PII=0` to turn
@@ -116,6 +125,13 @@ class PiiRedactionFilter(logging.Filter):
             value = getattr(record, key, None)
             if isinstance(value, str) and "@" in value:
                 setattr(record, key, mask_email(value))
+
+        # An exception message often quotes the address (SMTP, database
+        # errors). Formatters reuse exc_text when it is already set.
+        if record.exc_info:
+            record.exc_text = _mask_emails_in(
+                record.exc_text or logging.Formatter().formatException(record.exc_info)
+            )
 
         # Render msg % args once and mask the result. Only replace the record's
         # msg/args when a mask actually applied, so unaffected records keep
@@ -174,7 +190,8 @@ class JsonFormatter(logging.Formatter):
             payload[key] = _json_safe(value)
 
         if record.exc_info:
-            payload["exc_info"] = self.formatException(record.exc_info)
+            # exc_text is the copy PiiRedactionFilter masked.
+            payload["exc_info"] = record.exc_text or self.formatException(record.exc_info)
         if record.stack_info:
             payload["stack_info"] = self.formatStack(record.stack_info)
 
@@ -182,13 +199,22 @@ class JsonFormatter(logging.Formatter):
 
 
 class PlainFormatter(logging.Formatter):
-    """Human-readable single-line format for local dev (LOG_FORMAT=plain)."""
+    """Human-readable format for local dev (LOG_FORMAT=plain).
+
+    A record starts at column 0; its further lines (a traceback, a multi-line
+    message) are indented, so a logged value cannot pose as a new record.
+    Other control characters are printed as escapes.
+    """
 
     def __init__(self):
         super().__init__(
             fmt="%(asctime)s %(levelname)-8s %(name)s [%(correlation_id)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = _UNSAFE_PLAIN_RE.sub(lambda m: ascii(m.group())[1:-1], super().format(record))
+        return text.replace("\n", "\n    ")
 
 
 def configure_logging() -> None:

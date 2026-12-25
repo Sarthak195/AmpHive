@@ -53,6 +53,12 @@ def cors_allowed_origins() -> list[str]:
     return origins
 
 
+# engineio and socketio give a logger that has no level yet its own stderr
+# handler, which prints client text raw (a session id may hold line breaks).
+# Setting the level first leaves their records to the root handler only.
+for _name in ("engineio.server", "socketio.server"):
+    logging.getLogger(_name).setLevel(logging.ERROR)
+
 # Create the Socket.io server. Same allowlist as main.py's FastAPI CORS.
 sio = socketio.AsyncServer(async_mode='asgi', cors_allowed_origins=cors_allowed_origins())
 

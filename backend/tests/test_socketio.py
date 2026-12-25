@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import sys
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -366,3 +367,15 @@ async def test_reload_within_grace_does_not_slow_the_gateway(monkeypatch):
     await sm.release_listener_later(plug_id)          # last viewer leaves
     fake_lifecycle.set_plug_telemetry_interval.assert_awaited_once()
     assert fake_lifecycle.set_plug_telemetry_interval.await_args.args[1:] == (plug_id, 10000)
+
+
+def test_library_loggers_have_no_handler_of_their_own():
+    """engineio and socketio attach a raw stderr handler to a logger that has no
+    level yet. It would print client text (a session id with line breaks) beside
+    the real records; records must go only to the root handler, which escapes it."""
+    from backend.services.socketio_manager import sio
+
+    for library_logger in (sio.logger, sio.eio.logger):
+        assert library_logger.handlers == []
+        assert library_logger.propagate
+        assert library_logger.level == logging.ERROR
