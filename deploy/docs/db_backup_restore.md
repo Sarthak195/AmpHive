@@ -35,8 +35,9 @@ photo archive. If photos grow past a few hundred MB, shorten the retention.
 
 **Not in the backup:** firmware `.bin` files (the `firmware_images` volume; they
 are public, so keep a copy of each release you upload, or rebuild it with the
-signing key), the TLS certificates Caddy obtains (it gets new ones), and Docker
-images (they are built from this repo).
+signing key), the TLS certificates Caddy obtains (it gets new ones), Docker
+images (they are built from this repo), and saans, the other app on the server
+(its keys and image are on the owner's laptop).
 
 ## Setup
 

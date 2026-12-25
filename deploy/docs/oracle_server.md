@@ -11,7 +11,7 @@ Compose project `amphive-relay` in `/home/ubuntu/amphive-relay`
 
 | Service | Does | Open port |
 |---|---|---|
-| `caddy` | HTTPS for `amphive.app`, `cpo.` and the sslip name; gets the certificates | 80, 443 |
+| `caddy` | HTTPS for `amphive.app`, `cpo.`, `saans.` and the sslip name; gets the certificates | 80, 443 |
 | `fw-nginx` | gateway firmware, `https://fw.amphive.app:8443/<file>` (small TLS records) | 8443 |
 | `mqtt` | broker for the gateways, TLS | 8883 |
 | `backend`, `frontend`, `db` | API (`127.0.0.1:8000` on the server), web app, PostgreSQL | none |
@@ -21,6 +21,22 @@ iptables. App mail leaves through `smtp.gmail.com:587` (port 25 is blocked).
 
 The compose file, Caddyfile, `fw-nginx/nginx.conf`, ops scripts and crontab come from this repo.
 `bash deploy/scripts/sync_server_files.sh` shows how the server differs; `--apply` writes them.
+
+## saans, the other app on this server
+
+The owner's app https://saans.amphive.app moved here from its own VM on 2026-12-25. It is a separate
+compose project in `/home/ubuntu/saans` (container `saans`, no open port). Caddy reaches it over the
+network `saans`, which this stack's compose file creates and which `db` and `mqtt` are not on. It may
+use 420 MB, and if memory runs out the kernel ends it before the database.
+
+- Keep the `saans.amphive.app` block in the Caddyfile and the `saans` network in the compose file.
+  A deploy without them takes saans offline.
+- saans promises to keep no log of its private links, so the `log default` filter in the Caddyfile
+  hides them when a request fails. Keep that too.
+- `/etc/saans.env` holds its keys. Without them every link its users shared stops working. AmpHive's
+  backups do not include the keys, `~/saans/docker-compose.yml` or the image; the owner's laptop does.
+- Start or update it with `cd ~/saans && sudo docker compose up -d`. Check
+  `https://saans.amphive.app/api/health`.
 
 ## Files that exist only on the server
 
@@ -53,13 +69,23 @@ dc up -d backend        # after a change to .env or the compose file, then:
 dc exec frontend nginx -s reload    # or the site may answer 502 (it keeps the old backend address)
 ```
 
+## Restart the server
+
+Check that nobody is charging, then run `sudo reboot` on the server. Do not stop and start it in the
+Oracle console: on 2026-12-25 Oracle had no free capacity for this shape in Mumbai, so a stopped VM
+might not start again.
+
+All containers come back by themselves: on 2026-12-25 both sites answered again within 90 seconds. If
+`https://amphive.app/api/status` does not answer 200 by then, run `dc exec frontend nginx -s reload`,
+because the frontend can keep an old backend address.
+
 ## Rebuild from nothing
 
 Have ready: the newest dump, config and photo tarballs, and the firmware `.bin` files.
 
 **1. New VM** (laptop with the Oracle CLI; IDs are in `status/oci-ids.env` of the move record).
-Only two free E2.1.Micro VMs are allowed and both are in use: terminate the lost one first, and
-keep its boot volume if the disk may still be readable.
+Only two free E2.1.Micro VMs are allowed, and the other one is the owner's for other work. Terminate
+only the lost one first, and keep its boot volume if the disk may still be readable.
 
 ```bash
 AD=$(oci iam availability-domain list --query 'data[0].name' --raw-output)
@@ -139,8 +165,11 @@ dc exec -T db pg_restore -U postgres -d amphive -1 --no-acl --no-owner < ~/amphi
 dc up -d
 ```
 
-**9. DNS** (Cloudflare): point the A records `amphive.app`, `cpo`, `mqtt` and `fw` at the new
-address; `mqtt` and `fw` stay DNS-only. Caddy then gets the certificates, and `fw-nginx` restarts
+**9. saans**, if it should come back too: load its image, put `/etc/saans.env` (root, mode 600) and
+`~/saans/docker-compose.yml` back, then `cd ~/saans && sudo docker compose up -d`.
+
+**10. DNS** (Cloudflare): point the A records `amphive.app`, `cpo`, `mqtt`, `fw` and `saans` at the new
+address; `mqtt`, `fw` and `saans` stay DNS-only. Caddy then gets the certificates, and `fw-nginx` restarts
 until the one for `fw` exists. See [cloudflare_and_mail.md](cloudflare_and_mail.md).
 
 ## Check afterwards

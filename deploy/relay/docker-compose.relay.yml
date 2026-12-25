@@ -98,6 +98,8 @@ services:
       - caddydata:/data
       - firmware_images:/srv/fw:ro
     depends_on: [frontend]
+    # default: this stack. saans: the other app on this server (~/saans).
+    networks: [default, saans]
     mem_limit: 64m
 
   # Gateway firmware downloads, https://fw.amphive.app:8443/<file>. The
@@ -116,6 +118,12 @@ services:
       - caddydata:/caddydata:ro
     depends_on: [caddy]
     mem_limit: 32m
+
+networks:
+  default: {}
+  # Only Caddy and the saans container join it. Fixed name: ~/saans refers to it.
+  saans:
+    name: saans
 
 volumes:
   pgdata: {}

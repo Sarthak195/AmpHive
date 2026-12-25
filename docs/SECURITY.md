@@ -585,6 +585,10 @@ BFG + force-push) to purge the dead values entirely.
     `StrictHostKeyChecking=yes`), so a different machine answering at that name
     or address is refused. After a rebuild, verify the new keys before
     replacing the file.
+  * **saans, another app of the owner, shares the server and its Caddy** since
+    2026-12-25. It runs unprivileged in its own container, on a network that
+    `db` and `mqtt` are not on. The two apps still share one kernel, CPU and
+    memory.
   * **Photos and firmware images are on the server's disk** (Docker volumes
     `plug_photos` and `firmware_images`), not in object storage. Photos stay
     private: no web server serves that folder, only the gated API route. Photo
